@@ -103,10 +103,14 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
         draw_content(buf, content, app);
     }
 
-    // On narrow screens where side panes do not sit beside content, draw
+    // On narrow screens where side panes do not sit beside content (including
+    // Detail when the sidebar leaves < 80 cols for the content area), draw
     // one-tap navigation tabs along the top rule so every pane and back
     // action is reachable without a keyboard.
-    if area.width < 80 || (!app.sidebar_shown && area.width < 90) {
+    let detail_solo = app.sidebar_shown
+        && app.view == View::Detail
+        && area.width.saturating_sub(sidebar_w + 1) < 80;
+    if area.width < 80 || (!app.sidebar_shown && area.width < 90) || detail_solo {
         header::nav_tabs(buf, area, app);
     }
 

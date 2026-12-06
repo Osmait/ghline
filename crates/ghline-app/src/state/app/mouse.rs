@@ -116,12 +116,20 @@ impl App {
                 self.pane = p;
             }
             Target::OpenDiff => self.open_diff(),
-            Target::OpenFinder => self.open_finder(),
+            Target::OpenFinder => {
+                self.cmd = None;
+                self.cmd_text.clear();
+                self.open_finder();
+            }
             Target::OpenAccounts => {
+                self.cmd = None;
+                self.cmd_text.clear();
                 self.modal = Some(Modal::Accounts);
                 self.acc_sel = self.acc;
             }
             Target::OpenHelp => {
+                self.cmd = None;
+                self.cmd_text.clear();
                 self.modal = Some(Modal::Help);
                 self.help_scroll = 0;
             }
@@ -211,9 +219,14 @@ impl App {
                     });
                 let fs_dir = pane == Pane::FileTree
                     && index.is_some_and(|i| self.fs_rows().get(i).is_some_and(|r| r.is_dir));
+                let content_pane = match self.tab {
+                    crate::data::FILES_TAB => Pane::FileTree,
+                    crate::data::AGENTS_TAB => Pane::Agents,
+                    _ => Pane::List,
+                };
                 let solo_open = index.is_some()
                     && match pane {
-                        Pane::Repos => !has_pane(Pane::List),
+                        Pane::Repos => !has_pane(content_pane),
                         Pane::Files => !diff_dir && !has_pane(Pane::DiffBody),
                         Pane::FileTree => !fs_dir && !has_pane(Pane::FileView),
                         Pane::Tree => !job && !has_pane(Pane::Log),
@@ -221,12 +234,15 @@ impl App {
                     };
                 if job {
                     self.fold_job();
-                } else if diff_dir
-                    || fs_dir
-                    || solo_open
-                    || (repeat && (index.is_some() || is_text(pane)))
-                {
+                } else if diff_dir || fs_dir || (repeat && (index.is_some() || is_text(pane))) {
                     self.enter();
+                } else if solo_open {
+                    if pane == Pane::Repos {
+                        self.pane = content_pane;
+                    } else {
+                        self.enter();
+                    }
+                    self.last_click = None;
                 }
             }
         }

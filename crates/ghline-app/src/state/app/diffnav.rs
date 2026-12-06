@@ -116,11 +116,17 @@ impl App {
         }
     }
 
+    /// Whether the diff pane is actually laid out side-by-side (falls back to
+    /// unified when the diff body is narrower than 60 columns).
+    pub fn effective_split(&self) -> bool {
+        self.split && (self.diff_width == 0 || self.diff_width >= 60)
+    }
+
     /// The open file's line count in the mode on screen, and the line each
     /// hunk header is on.
     fn hunk_lines(&mut self) -> (usize, Vec<usize>) {
         let prep = self.prepared();
-        if self.split {
+        if self.effective_split() {
             let pairs = split_rows(&prep.rows);
             // a comment spans the halves as a header does; only a real
             // header starts a hunk
@@ -163,7 +169,7 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
-        if !self.split {
+        if !self.effective_split() {
             return starts;
         }
         let pairs = split_rows(&prep.rows);
@@ -308,7 +314,7 @@ impl App {
 
     /// The unified row the cursor is on.
     pub(super) fn cursor_row(&mut self) -> usize {
-        if !self.split {
+        if !self.effective_split() {
             return self.diff_cursor;
         }
         let prep = self.prepared();
@@ -326,7 +332,7 @@ impl App {
 
     /// The line, in the mode on screen, that unified `row` is drawn on.
     fn line_of_row(&mut self, row: usize) -> usize {
-        if !self.split {
+        if !self.effective_split() {
             return row;
         }
         let prep = self.prepared();

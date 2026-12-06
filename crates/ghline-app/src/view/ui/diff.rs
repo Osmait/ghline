@@ -475,7 +475,7 @@ fn draw_body(buf: &mut Buffer, area: Rect, app: &mut App) {
         empty(buf, view, app);
         return;
     }
-    let split = app.split && view.width >= 60;
+    let split = app.effective_split();
     unified_or_split(buf, view, app, &prep, split);
 }
 
@@ -656,7 +656,7 @@ fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prep
     let code_w = area.right().saturating_sub(code_x).max(1) as usize;
     let mut visual: Vec<(usize, usize, usize, bool)> = Vec::new();
     for (i, r) in rows.iter().enumerate() {
-        let text = if r.kind.is_note() {
+        let text = if r.kind.is_note() || r.kind == DiffKind::Hdr {
             r.text.as_str()
         } else {
             code(r)
@@ -674,10 +674,20 @@ fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prep
         .iter()
         .position(|(i, _, _, first)| *i == cursor && *first)
         .unwrap_or(0);
-    scroll_into_view(&mut app.diff_scroll, at, h, visual.len());
+    // Keep scroll inside a multi-slice cursor row when the user has already
+    // scrolled through it; only snap when none of the cursor's slices are in
+    // the viewport.
+    let win_end = app.diff_scroll.saturating_add(h).min(visual.len());
+    let cursor_visible = visual
+        .get(app.diff_scroll..win_end)
+        .is_some_and(|win| win.iter().any(|(i, _, _, _)| *i == cursor));
+    if !cursor_visible {
+        scroll_into_view(&mut app.diff_scroll, at, h, visual.len());
+    }
     app.diff_scroll = app.diff_scroll.min(visual.len().saturating_sub(h));
     let scroll = app.diff_scroll;
     let focused = app.pane == Pane::DiffBody;
+    let query = app.diff_query.clone();
     let mut placed: Vec<(Rect, usize)> = Vec::new();
 
     for (slot_idx, (i, from, to, is_first)) in visual.iter().enumerate().skip(scroll) {
@@ -726,9 +736,44 @@ fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prep
                     base.fg(row_fg(r.kind)),
                 );
             }
-            let text = code(r);
+            let text = if r.kind == DiffKind::Hdr {
+                r.text.as_str()
+            } else {
+                code(r)
+            };
             let slice = text.get(*from..*to).unwrap_or("");
-            put(buf, code_x, y, area.right(), slice, base.fg(row_fg(r.kind)));
+            let plain = base.fg(row_fg(r.kind));
+            if query.is_empty() {
+                put(buf, code_x, y, area.right(), slice, plain);
+            } else {
+                let mut hits = Vec::new();
+                let mut at = 0usize;
+                while let Some(m) = slice.get(at..).and_then(|t| find(t, &query)) {
+                    if m.is_empty() {
+                        break;
+                    }
+                    let range = at + m.start..at + m.end;
+                    at = range.end;
+                    hits.push(range);
+                }
+                if hits.is_empty() {
+                    put(buf, code_x, y, area.right(), slice, plain);
+                } else {
+                    let hit_style = plain.bg(theme::yellow()).fg(theme::bg());
+                    let mut cx = code_x;
+                    let mut pos = 0usize;
+                    for m in hits {
+                        if m.start > pos {
+                            cx = put(buf, cx, y, area.right(), &slice[pos..m.start], plain);
+                        }
+                        cx = put(buf, cx, y, area.right(), &slice[m.start..m.end], hit_style);
+                        pos = m.end;
+                    }
+                    if pos < slice.len() {
+                        put(buf, cx, y, area.right(), &slice[pos..], plain);
+                    }
+                }
+            }
         }
 
         if *i == cursor {

@@ -273,20 +273,25 @@ pub(crate) fn nav_tabs(buf: &mut Buffer, area: Rect, app: &mut App) {
             }
         }
         View::Detail => {
+            let tight = area.width < 38;
             tabs.push((
-                " body ",
+                if tight { " bdy " } else { " body " },
                 Target::FocusPane(Pane::Body),
                 app.pane == Pane::Body,
             ));
             if !app.jobs().is_empty() || app.panes().contains(&Pane::Checks) {
                 tabs.push((
-                    " checks ",
+                    if tight { " chk " } else { " checks " },
                     Target::FocusPane(Pane::Checks),
                     app.pane == Pane::Checks,
                 ));
             }
             if app.actionable_pr() {
-                tabs.push((" diff ", Target::OpenDiff, false));
+                tabs.push((
+                    if tight { " df " } else { " diff " },
+                    Target::OpenDiff,
+                    false,
+                ));
             }
         }
         View::Diff => {
