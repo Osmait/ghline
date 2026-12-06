@@ -193,7 +193,7 @@ pub fn agents() -> Res<Vec<Agent>> {
         .collect())
 }
 
-fn validate_arg(value: &str, name: &'static str, cmd: &'static str) -> Res<()> {
+pub(crate) fn validate_arg(value: &str, name: &'static str, cmd: &'static str) -> Res<()> {
     if value.is_empty() || value.starts_with('-') || value.contains(['\0', '\n', '\r']) {
         return Err(Error::Command {
             args: cmd.into(),
@@ -206,7 +206,7 @@ fn validate_arg(value: &str, name: &'static str, cmd: &'static str) -> Res<()> {
 
 /// Strips terminal escape sequences and unsafe control bytes before sending
 /// text to an interactive agent pane. Keeps `\n` and `\t` for formatting.
-fn sanitize_pane_text(text: &str) -> String {
+pub(crate) fn sanitize_pane_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -248,7 +248,7 @@ fn sanitize_pane_text(text: &str) -> String {
 }
 
 /// Single-line label without terminal control characters.
-fn sanitize_label(label: &str) -> String {
+pub(crate) fn sanitize_label(label: &str) -> String {
     sanitize_pane_text(label)
         .chars()
         .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
