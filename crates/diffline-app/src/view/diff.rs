@@ -1057,6 +1057,7 @@ mod tests {
     #[test]
     fn a_phone_width_diff_wraps_long_lines_so_the_tail_is_readable() {
         let mut a = app();
+        a.tree_opened_narrow = true;
         a.rows.insert(
             "src/a.rs".into(),
             vec![Row {

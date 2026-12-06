@@ -979,6 +979,18 @@ mod tests {
         };
 
         draw_narrow(&mut a);
+        assert_eq!(
+            a.pane,
+            Pane::Tree,
+            "mobile opens on the file tree by default"
+        );
+
+        let (x, y) = cell_of(&a, Pane::Tree, tree_row_of(&a, 1));
+        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
+        assert_eq!(a.file_idx, 1, "tapping a file selects it");
+        assert_eq!(a.pane, Pane::Diff, "and opens its diff in one tap");
+
+        draw_narrow(&mut a);
         let tree_tab = a
             .hits
             .iter()
@@ -990,13 +1002,7 @@ mod tests {
             tree_tab.area.x + 1,
             tree_tab.area.y,
         ));
-        assert_eq!(a.pane, Pane::Tree, "tapping files opens the solo tree");
-
-        draw_narrow(&mut a);
-        let (x, y) = cell_of(&a, Pane::Tree, tree_row_of(&a, 1));
-        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
-        assert_eq!(a.file_idx, 1, "tapping a file selects it");
-        assert_eq!(a.pane, Pane::Diff, "and opens its diff in one tap");
+        assert_eq!(a.pane, Pane::Tree, "tapping files reopens the solo tree");
 
         draw_narrow(&mut a);
         let queue_tab = a

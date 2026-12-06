@@ -180,6 +180,9 @@ pub struct App {
     /// Whether the file tree is on screen. Open to begin with: which files
     /// changed is the first question a review asks.
     pub tree_shown: bool,
+    /// Tracks whether a narrow terminal already opened on the file tree once,
+    /// so closing it to read a diff does not snap focus back to the tree.
+    pub tree_opened_narrow: bool,
     /// Whether the review queue is on screen. Closed to begin with: it is
     /// empty until there is something to put in it, and until then it is a
     /// third of the width spent on nothing. The floating tab keeps the count
@@ -292,6 +295,7 @@ impl App {
             wrapped_lines: Vec::new(),
             about_file: false,
             tree_shown: true,
+            tree_opened_narrow: false,
             queue_shown: false,
             hscroll: 0,
             pane: Pane::Diff,
