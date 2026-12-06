@@ -518,6 +518,7 @@ impl App {
         self.cursor = first_code(self.diff_rows(), 0);
         self.anchor = None;
         self.diff_scroll = 0;
+        self.wrapped_lines.clear();
         // A new file starts at the left, the way opening one in an editor does
         self.hscroll = 0;
     }
