@@ -119,6 +119,10 @@ impl App {
             Target::DiffTab => self.pane = Pane::Diff,
             Target::QueueTab => self.toggle_queue_pane(),
             Target::Action(action) => self.run(action, 1),
+            Target::Pan(cols) => {
+                let max = self.max_hscroll() as i64;
+                self.hscroll = (self.hscroll as i64 + i64::from(cols)).clamp(0, max) as usize;
+            }
             Target::FinderTab(i) => {
                 if let Some(t) = crate::app::FinderTab::ALL.get(i) {
                     self.finder_tab = *t;

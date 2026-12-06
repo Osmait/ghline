@@ -33,6 +33,7 @@ pub const COMMANDS: &[(&str, Option<Action>)] = &[
     ("next scope", Some(Action::ScopeNext)),
     ("prev scope", Some(Action::ScopePrev)),
     ("split or unified view", Some(Action::Split)),
+    ("wrap long lines", Some(Action::Wrap)),
     ("fold or open all folders", Some(Action::FoldAll)),
     ("ignore whitespace", Some(Action::IgnoreWhitespace)),
     ("toggle file tree", Some(Action::TreePane)),
@@ -172,6 +173,7 @@ impl App {
             // each one the action its key runs, so the two cannot drift: the
             // palette's split view did not say which view it had left you in
             "split or unified view" => self.run(Action::Split, 1),
+            "wrap long lines" => self.run(Action::Wrap, 1),
             "fold or open all folders" => self.run(Action::FoldAll, 1),
             "ignore whitespace" => self.run(Action::IgnoreWhitespace, 1),
             "toggle file tree" => self.run(Action::TreePane, 1),
@@ -416,6 +418,13 @@ impl App {
                 } else {
                     "unified view"
                 });
+            }
+            Action::Wrap => {
+                let next = !self.is_wrapped(self.diff_width);
+                self.wrap = Some(next);
+                self.hscroll = 0;
+                self.diff_scroll = 0;
+                self.flash(if next { "wrap on" } else { "wrap off" });
             }
             Action::Blame => self.toggle_blame(),
             Action::Deps => self.modal = Some(Modal::Deps),

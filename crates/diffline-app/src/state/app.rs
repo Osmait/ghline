@@ -170,6 +170,15 @@ pub struct App {
     /// Side by side rather than one column: old on the left, new on the
     /// right. `␣v` switches.
     pub split: bool,
+    /// Soft-wrap long diff lines instead of truncating. `None` wraps
+    /// automatically on phone-width terminals and stays unwrapped on desktop.
+    pub wrap: Option<bool>,
+    /// Logical diff row for each drawn visual line when soft-wrap is active,
+    /// so wheel and touch scrolling move in visual lines without fighting
+    /// `scroll_into_view`.
+    pub wrapped_lines: Vec<usize>,
+    /// Last drawn diff body width, so toggling wrap flips the active state.
+    pub diff_width: u16,
     /// The comment being drafted is about the file, not about any line in
     /// it. Set when a note is started with the tree in focus.
     pub about_file: bool,
@@ -285,6 +294,9 @@ impl App {
             agent_idx: 0,
             new_kind: None,
             split: false,
+            wrap: None,
+            wrapped_lines: Vec::new(),
+            diff_width: 0,
             about_file: false,
             tree_shown: true,
             queue_shown: false,
@@ -441,6 +453,11 @@ impl App {
     /// leave every column blank.
     pub fn max_hscroll(&self) -> usize {
         self.longest_line().saturating_sub(self.code_cols.max(1))
+    }
+
+    /// Whether the diff pane wraps long lines at `width` columns.
+    pub fn is_wrapped(&self, width: u16) -> bool {
+        self.wrap.unwrap_or(width > 0 && width < 64)
     }
 
     pub fn longest_line(&self) -> usize {
