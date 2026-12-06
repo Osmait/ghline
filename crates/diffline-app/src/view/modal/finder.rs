@@ -19,7 +19,10 @@ pub(crate) fn finder(buf: &mut Buffer, area: Rect, app: &mut App) {
     } else {
         area.width.saturating_sub(8).min(120)
     };
-    let m = centered(area, Size::new(want_w, area.height * 3 / 4));
+    let want_h = (area.height * 3 / 4)
+        .max(8)
+        .min(area.height.saturating_sub(2));
+    let m = centered(area, Size::new(want_w, want_h));
     frame(buf, m, theme::yellow());
     // The box itself first, so a click inside it never reaches the panes it
     // covers; the result rows go in after and win where they overlap.

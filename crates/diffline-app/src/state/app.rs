@@ -170,6 +170,9 @@ pub struct App {
     /// Side by side rather than one column: old on the left, new on the
     /// right. `␣v` switches.
     pub split: bool,
+    /// Whether the last drawn frame actually used split layout (false when a
+    /// narrow terminal fell back to unified), so motions stay in sync.
+    pub split_active: Option<bool>,
     /// Logical diff row for each drawn visual line when soft-wrap is active,
     /// so wheel and touch scrolling move in visual lines without fighting
     /// `scroll_into_view`.
@@ -292,6 +295,7 @@ impl App {
             agent_idx: 0,
             new_kind: None,
             split: false,
+            split_active: None,
             wrapped_lines: Vec::new(),
             about_file: false,
             tree_shown: true,

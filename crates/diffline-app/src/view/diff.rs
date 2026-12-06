@@ -35,6 +35,7 @@ struct Code<'a> {
 
 pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     let use_split = app.split && area.width >= 60;
+    app.split_active = Some(use_split);
     let wrapped = !use_split && area.width < 64;
 
     let head = Rect { height: 1, ..area };
@@ -497,7 +498,17 @@ fn draw_wrapped(
     let code_w = app.code_cols.max(1);
     let mut visual: Vec<(usize, std::ops::Range<usize>, bool)> = Vec::new();
     for (i, row) in app.diff_rows().iter().enumerate() {
-        for (chunk_idx, range) in wrap_ranges(&row.text, code_w).into_iter().enumerate() {
+        let badge = app.comment_head_at(row);
+        let first_w = if badge > 0 {
+            let badge_w = format!(" ● {badge} ").width();
+            code_w.saturating_sub(badge_w).max(1)
+        } else {
+            code_w
+        };
+        for (chunk_idx, range) in wrap_ranges_first(&row.text, first_w, code_w)
+            .into_iter()
+            .enumerate()
+        {
             visual.push((i, range, chunk_idx == 0));
         }
     }
@@ -511,7 +522,20 @@ fn draw_wrapped(
         .iter()
         .position(|(i, _, first)| *i == cursor && *first)
         .unwrap_or(0);
-    scroll_into_view(&mut app.diff_scroll, at, height, visual.len());
+    // Keep scroll inside a multi-slice cursor row when the user has already
+    // scrolled through it; only snap when none of the cursor's slices are in
+    // the viewport.
+    let win_end = app.diff_scroll.saturating_add(height).min(visual.len());
+    let cursor_visible = visual
+        .get(app.diff_scroll..win_end)
+        .is_some_and(|win| win.iter().any(|(i, _, _)| *i == cursor));
+    if !cursor_visible {
+        scroll_into_view(&mut app.diff_scroll, at, height, visual.len());
+    } else {
+        app.diff_scroll = app
+            .diff_scroll
+            .min(visual.len().saturating_sub(height.max(1)));
+    }
     let scroll = app.diff_scroll;
 
     let mut placed: Vec<(Rect, usize)> = Vec::new();
@@ -646,20 +670,33 @@ fn draw_wrapped(
 
 /// Splits `text` into display-width slices of at most `max_cols` columns,
 /// always returning at least one range so empty lines still occupy a row.
+#[cfg(test)]
 fn wrap_ranges(text: &str, max_cols: usize) -> Vec<std::ops::Range<usize>> {
+    wrap_ranges_first(text, max_cols, max_cols)
+}
+
+/// Like [`wrap_ranges`], allowing a narrower budget on the first slice (for
+/// example to leave room for a right-aligned comment badge).
+fn wrap_ranges_first(
+    text: &str,
+    first_cols: usize,
+    rest_cols: usize,
+) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
-    if max_cols == 0 || text.is_empty() {
+    if first_cols == 0 || rest_cols == 0 || text.is_empty() {
         out.push(0..text.len());
         return out;
     }
     let mut start = 0usize;
     let mut used = 0usize;
+    let mut limit = first_cols;
     for (i, c) in text.char_indices() {
         let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w > max_cols && start < i {
+        if used + w > limit && start < i {
             out.push(start..i);
             start = i;
             used = w;
+            limit = rest_cols;
         } else {
             used += w;
         }

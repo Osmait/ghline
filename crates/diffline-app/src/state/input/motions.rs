@@ -97,7 +97,21 @@ impl App {
         if rows.is_empty() {
             return;
         }
-        let target_row = if self.split {
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let target_row = if !self.wrapped_lines.is_empty() {
+            let lines = &self.wrapped_lines;
+            let top = self.diff_scroll.min(lines.len() - 1);
+            let bottom = top
+                .saturating_add(self.view_height.saturating_sub(1))
+                .min(lines.len() - 1);
+            let target = match where_to {
+                Place::Top => top,
+                Place::Middle => top + bottom.saturating_sub(top) / 2,
+                Place::Bottom => bottom,
+            };
+            lines[target]
+        } else if effective_split {
             let pairs = crate::model::pair_rows(rows);
             if pairs.is_empty() {
                 return;
@@ -210,7 +224,15 @@ impl App {
     /// `zz`, `zt`, `zb`: move the window rather than the cursor.
     pub(super) fn scroll_cursor_to(&mut self, where_to: Place) {
         let h = self.view_height.max(1);
-        let at = if self.split {
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let at = if !self.wrapped_lines.is_empty() {
+            let cursor = self.cursor;
+            self.wrapped_lines
+                .iter()
+                .position(|&r| r == cursor)
+                .unwrap_or(0)
+        } else if effective_split {
             let cursor = self.cursor;
             crate::model::pair_rows(self.diff_rows())
                 .iter()
@@ -244,8 +266,9 @@ impl App {
         // The window counts in drawn lines, which in split view are pairs of
         // rows and in wrapped mode are wrapped slices while the cursor still
         // counts in logical rows.
-        let pairs = (self.split && self.wrapped_lines.is_empty())
-            .then(|| crate::model::pair_rows(self.diff_rows()));
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let pairs = effective_split.then(|| crate::model::pair_rows(self.diff_rows()));
         let wrapped = !self.wrapped_lines.is_empty();
         let lines = if wrapped {
             self.wrapped_lines.len()

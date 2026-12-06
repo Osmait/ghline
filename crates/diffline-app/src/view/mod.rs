@@ -177,9 +177,9 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
         diff::diff(buf, mid, app);
     }
 
-    // Drawn last of the body, over the top rule: when a side pane is away,
-    // these tabs keep it one click away.
-    if !tree_beside {
+    // Drawn last of the body, over the top rule: when a side pane is away or a
+    // solo pane took over the body, these tabs keep every pane one click away.
+    if !tree_beside || solo_pane.is_some() {
         header::nav_tabs(buf, area, app);
     }
     if !queue_beside {

@@ -156,6 +156,12 @@ impl App {
                             self.tree_enter();
                         } else if repeat || !diff_visible {
                             self.pane = Pane::Diff;
+                            // A solo-pane tap replaces the tree with the diff;
+                            // clear repeat history so a follow-up tap at the
+                            // same cell does not open a comment immediately.
+                            if !diff_visible {
+                                self.last_click = None;
+                            }
                         }
                     }
                     (Pane::Diff, Some(i)) => {
