@@ -6,9 +6,12 @@
 //! summary, while `process` reports the foreground command and working
 //! directory.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -218,41 +221,57 @@ fn parse_agent(block_id: &str, status: Option<&Value>, proc_info: Option<&Value>
         })
         .unwrap_or_default();
 
-    let fg_name = proc_info
-        .and_then(|p| p.get("foreground"))
-        .map(|f| s(f, "name"))
-        .unwrap_or_default();
+    let fg = proc_info.and_then(|p| p.get("foreground"));
+    let fg_pid = fg.and_then(|f| f.get("pid")).and_then(Value::as_u64);
+    let fg_name = fg.map(|f| s(f, "name")).unwrap_or_default();
+    let fg_base = Path::new(&fg_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&fg_name);
 
     if let Some(rec) = status
         .and_then(|v| v.get("records"))
         .and_then(Value::as_array)
         .and_then(|recs| recs.first())
     {
-        let kind = [
-            s(rec, "effective_app"),
-            s(rec, "app"),
-            rec.get("owner").map(|o| s(o, "name")).unwrap_or_default(),
-            fg_name,
-        ]
-        .into_iter()
-        .find(|v| !v.is_empty())?;
-        return Some(Agent {
-            kind,
-            status: parse_status(&s(rec, "state")),
-            cwd,
-            pane: block_id.to_string(),
-            title: s(rec, "msg"),
-            focused: false,
-        });
+        // Reject stale status records (e.g. a leftover `done` after the agent
+        // exited back to a shell) so dispatch never types issue text into a
+        // raw shell.
+        let owner = rec.get("owner");
+        let owner_matches = match owner {
+            Some(o) if !o.is_null() => {
+                let owner_pid = o.get("pid").and_then(Value::as_u64);
+                let owner_name = s(o, "name");
+                owner_pid.is_some()
+                    && owner_pid == fg_pid
+                    && !owner_name.is_empty()
+                    && owner_name == fg_name
+            }
+            _ => KNOWN_AGENTS.contains(&fg_base),
+        };
+        if owner_matches {
+            let kind = [
+                s(rec, "effective_app"),
+                s(rec, "app"),
+                owner.map(|o| s(o, "name")).unwrap_or_default(),
+                fg_name.clone(),
+            ]
+            .into_iter()
+            .find(|v| !v.is_empty())?;
+            return Some(Agent {
+                kind,
+                status: parse_status(&s(rec, "state")),
+                cwd,
+                pane: block_id.to_string(),
+                title: s(rec, "msg"),
+                focused: false,
+            });
+        }
     }
 
-    let base = Path::new(&fg_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(&fg_name);
-    if KNOWN_AGENTS.contains(&base) {
+    if KNOWN_AGENTS.contains(&fg_base) {
         return Some(Agent {
-            kind: base.to_string(),
+            kind: fg_base.to_string(),
             status: AgentStatus::Unknown,
             cwd,
             pane: block_id.to_string(),
@@ -337,6 +356,40 @@ fn extract_block_id(v: &Value) -> Res<String> {
     })
 }
 
+/// Worktrees created by this process, keyed by pane ID so cleanup survives
+/// even if the block is already gone or `process` lookup fails.
+struct TrackedWorktree {
+    repo_root: String,
+    path: String,
+    branch: String,
+}
+
+fn tracked_worktrees() -> &'static Mutex<HashMap<String, TrackedWorktree>> {
+    static MAP: OnceLock<Mutex<HashMap<String, TrackedWorktree>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn run_git(dir: &str, args: &[&str], label: &'static str) -> Res<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|source| Error::Spawn {
+            program: "git",
+            install: None,
+            source,
+        })?;
+    if !out.status.success() {
+        return Err(Error::Command {
+            args: label.into(),
+            status: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Creates a git worktree for `branch` beside `repo_root` and opens a rex
 /// terminal block in it.
 pub fn create_worktree(repo_root: &str, branch: &str, label: &str) -> Res<String> {
@@ -358,27 +411,35 @@ pub fn create_worktree(repo_root: &str, branch: &str, label: &str) -> Res<String
     let wt_path = parent.join(format!("{repo_name}-{safe_dir}"));
     let wt_str = wt_path.to_string_lossy().into_owned();
 
-    let out = Command::new("git")
-        .args(["-C", repo_root, "worktree", "add", "-b", branch, &wt_str])
-        .output()
-        .map_err(|source| Error::Spawn {
-            program: "git",
-            install: None,
-            source,
-        })?;
-    if !out.status.success() {
-        return Err(Error::Command {
-            args: "git worktree add".into(),
-            status: out.status.code(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        });
-    }
+    run_git(
+        repo_root,
+        &["worktree", "add", "-b", branch, "--", &wt_str],
+        "git worktree add",
+    )?;
     match create_workspace(&wt_str, label) {
-        Ok(pane) => Ok(pane),
+        Ok(pane) => {
+            if let Ok(mut map) = tracked_worktrees().lock() {
+                map.insert(
+                    pane.clone(),
+                    TrackedWorktree {
+                        repo_root: repo_root.to_string(),
+                        path: wt_str,
+                        branch: branch.to_string(),
+                    },
+                );
+            }
+            Ok(pane)
+        }
         Err(err) => {
-            let _ = Command::new("git")
-                .args(["-C", repo_root, "worktree", "remove", "--force", &wt_str])
-                .output();
+            if run_git(
+                repo_root,
+                &["worktree", "remove", "--force", "--", &wt_str],
+                "git worktree remove",
+            )
+            .is_ok()
+            {
+                let _ = run_git(repo_root, &["branch", "-D", "--", branch], "git branch -D");
+            }
             Err(err)
         }
     }
@@ -390,30 +451,98 @@ pub fn close_workspace(pane: &str) -> Res<()> {
     run_raw(&["block", "close", pane]).map(|_| ())
 }
 
-/// Closes `pane` and removes the git worktree it was opened in, when any.
+/// Closes `pane` and removes the git worktree it was opened in.
 pub fn remove_worktree(pane: &str) -> Res<()> {
     validate_arg(pane, "pane", "rex block close")?;
-    let cwd = call_json(&["block", "call", "process", "-b", pane])
-        .ok()
-        .and_then(|p| {
-            p.get("child")
-                .map(|c| s(c, "cwd"))
-                .filter(|c| !c.is_empty())
-        });
+    let tracked = tracked_worktrees().lock().ok().and_then(|map| {
+        map.get(pane).map(|wt| {
+            (
+                wt.repo_root.clone(),
+                wt.path.clone(),
+                Some(wt.branch.clone()),
+            )
+        })
+    });
+    let target = match tracked {
+        Some(t) => Some(t),
+        None => call_json(&["block", "call", "process", "-b", pane])
+            .ok()
+            .and_then(|p| {
+                p.get("child")
+                    .map(|c| s(c, "cwd"))
+                    .filter(|c| !c.is_empty())
+            })
+            .map(|dir| (dir.clone(), dir, None)),
+    };
+
     close_workspace(pane)?;
-    if let Some(dir) = cwd {
-        let _ = Command::new("git")
-            .args(["-C", &dir, "worktree", "remove", "--force", &dir])
-            .output();
+
+    let Some((repo_root, wt_path, branch)) = target else {
+        return Err(Error::Command {
+            args: "git worktree remove".into(),
+            status: None,
+            stderr: format!("could not determine worktree path for {pane}"),
+        });
+    };
+    run_git(
+        &repo_root,
+        &["worktree", "remove", "--force", "--", &wt_path],
+        "git worktree remove",
+    )?;
+    if let Some(branch) = branch {
+        let _ = run_git(
+            &repo_root,
+            &["branch", "-D", "--", &branch],
+            "git branch -D",
+        );
+    }
+    if let Ok(mut map) = tracked_worktrees().lock() {
+        map.remove(pane);
     }
     Ok(())
 }
 
-/// Starts an interactive coding agent `kind` in `pane`.
+/// How long `start_agent` waits for the launched agent process to appear in
+/// the pane before refusing to send the task prompt.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+const START_POLL: Duration = Duration::from_millis(150);
+
+fn is_agent_running(kind: &str, status: Option<&Value>, proc_info: Option<&Value>) -> bool {
+    let Some(fg) = proc_info.and_then(|p| p.get("foreground")) else {
+        return false;
+    };
+    let fg_name = s(fg, "name");
+    let fg_base = Path::new(&fg_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&fg_name);
+    if fg_base == kind {
+        return true;
+    }
+    parse_agent("", status, proc_info).is_some()
+}
+
+/// Starts an interactive coding agent `kind` in `pane` and waits until the
+/// agent process is confirmed running before returning.
 pub fn start_agent(pane: &str, kind: &str) -> Res<()> {
     validate_arg(pane, "pane", "rex send")?;
     validate_arg(kind, "agent kind", "rex send")?;
-    prompt(pane, kind)
+    prompt(pane, kind)?;
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        let status = call_json(&["block", "call", "program_status", "-b", pane]).ok();
+        let proc_info = call_json(&["block", "call", "process", "-b", pane]).ok();
+        if is_agent_running(kind, status.as_ref(), proc_info.as_ref()) {
+            return Ok(());
+        }
+        std::thread::sleep(START_POLL);
+    }
+    Err(Error::Command {
+        args: "rex start_agent".into(),
+        status: None,
+        stderr: format!("agent `{kind}` did not start in {pane}"),
+    })
 }
 
 #[cfg(test)]
@@ -453,8 +582,8 @@ mod tests {
             }]
         });
         let proc_info = json!({
-            "child": { "name": "fish", "cwd": "/tmp/a" },
-            "foreground": { "name": "agy", "cwd": "/tmp/repo" }
+            "child": { "pid": 10, "name": "fish", "cwd": "/tmp/a" },
+            "foreground": { "pid": 42, "name": "agy", "cwd": "/tmp/repo" }
         });
         let agent = parse_agent("block:abc", Some(&status), Some(&proc_info)).unwrap();
         assert_eq!(agent.kind, "antigravity");
@@ -462,6 +591,22 @@ mod tests {
         assert_eq!(agent.cwd, "/tmp/repo");
         assert_eq!(agent.pane, "block:abc");
         assert_eq!(agent.title, "Review diffline");
+    }
+
+    #[test]
+    fn stale_done_record_after_agent_exit_is_not_treated_as_a_free_agent() {
+        let status = json!({
+            "records": [{
+                "state": "done",
+                "app": "claude",
+                "owner": { "pid": 999, "name": "claude" }
+            }]
+        });
+        let proc_info = json!({
+            "child": { "pid": 10, "name": "fish", "cwd": "/tmp/repo" },
+            "foreground": { "pid": 10, "name": "fish", "cwd": "/tmp/repo" }
+        });
+        assert!(parse_agent("block:stale", Some(&status), Some(&proc_info)).is_none());
     }
 
     #[test]
