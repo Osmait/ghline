@@ -29,6 +29,20 @@ pub enum Target {
     Help,
     /// One of the finder's sources, by index into `Source::ALL`.
     FinderSource(usize),
+    /// Return from detail, diff or logs to the previous view (same as `esc`).
+    Back,
+    /// Focus a pane directly (used by narrow-screen navigation tabs).
+    FocusPane(Pane),
+    /// Open the current PR's diff.
+    OpenDiff,
+    /// Open the fuzzy finder.
+    OpenFinder,
+    /// Open the account switcher.
+    OpenAccounts,
+    /// Open the help overlay.
+    OpenHelp,
+    /// Open the `:` command line.
+    OpenCommand,
 }
 
 pub type Region = crate::tui::hit::Region<Target>;

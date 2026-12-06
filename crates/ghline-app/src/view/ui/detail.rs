@@ -293,9 +293,36 @@ fn pull(buf: &mut Buffer, area: Rect, app: &mut App) {
     hline(buf, area.x, y, area.width, theme::border());
     y += 1;
 
-    // ---- two columns (1fr | 1.15fr)
+    // ---- two columns (1fr | 1.15fr), or solo pane on narrow terminals
     let body_h = area.bottom().saturating_sub(y);
     if body_h == 0 {
+        return;
+    }
+    if area.width < 80 {
+        let full = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: body_h,
+        };
+        if app.pane == Pane::Checks {
+            let jobs = app.jobs().len();
+            app.hits.push(Region::rows(
+                Target::Pane(Pane::Checks),
+                Rect {
+                    x: full.x,
+                    y: full.y + 2,
+                    width: full.width,
+                    height: full.height.saturating_sub(2),
+                },
+                1,
+                0,
+                jobs,
+            ));
+            checks_pane(buf, full, app);
+        } else {
+            description(buf, full, app);
+        }
         return;
     }
     let left_w = ((area.width as f32 - 1.0) / 2.15).round() as u16;

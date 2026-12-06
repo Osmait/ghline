@@ -1,9 +1,10 @@
 ---
 source: tests/frames.rs
+assertion_line: 93
 expression: "snapshot::frame(\"\", 88, 24, 0)"
 ---
  gh  │  ● ada-example (personal) [a]  │  ada-example / tuikit › Pull gh · live  ?  help 
-────────────────────────────────────────────────────────────────────────────────────────
+─ repos ─ list ───────────────────────────────────────────────────────────────── / ─ : ─
   1 Issues 12    2 Pull Requests 4    3 Actions    4 Files    5 Agents                  
 ────────────────────────────────────────────────────────────────────────────────────────
 ▌ ⇅ #217   fix(layout): clamp the sidebar to a minimum width [bug]      open  ✗ checks  

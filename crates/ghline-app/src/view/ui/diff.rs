@@ -51,6 +51,14 @@ fn row_fg(kind: DiffKind) -> Color {
 }
 
 pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App) {
+    if area.width < 80 {
+        if app.pane == Pane::Files {
+            draw_files(buf, area, app);
+        } else {
+            draw_body(buf, area, app);
+        }
+        return;
+    }
     let files_w = FILES_W.min(area.width / 2);
     let files = Rect {
         x: area.x,
@@ -380,7 +388,13 @@ fn draw_body(buf: &mut Buffer, area: Rect, app: &mut App) {
         ws_label,
         base.fg(theme::dimmer()),
     );
-    let split_x = put_right(buf, ws_x - 2, area.y, split_label, base.fg(theme::purple()));
+    let split_x = put_right(
+        buf,
+        ws_x.saturating_sub(2),
+        area.y,
+        split_label,
+        base.fg(theme::purple()),
+    );
 
     let prep = app.prepared();
     let rows = &prep.rows;
@@ -461,7 +475,7 @@ fn draw_body(buf: &mut Buffer, area: Rect, app: &mut App) {
         empty(buf, view, app);
         return;
     }
-    let split = app.split;
+    let split = app.effective_split();
     unified_or_split(buf, view, app, &prep, split);
 }
 
@@ -573,6 +587,10 @@ fn empty(buf: &mut Buffer, area: Rect, app: &App) {
 /// Both modes share the clipping and the scrolling; only the column layout
 /// differs.
 fn unified_or_split(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prepared, split: bool) {
+    if !split && area.width < 64 {
+        draw_wrapped_unified(buf, area, app, prep);
+        return;
+    }
     let rows = &prep.rows;
     let pairs = if split { split_rows(rows) } else { Vec::new() };
     let len = if split { pairs.len() } else { rows.len() };
@@ -629,6 +647,174 @@ fn unified_or_split(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prepared
                 Style::default().bg(theme::sel()).fg(mark),
             );
         }
+    }
+}
+
+fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prepared) {
+    let rows = &prep.rows;
+    let code_x = area.x + 8;
+    let code_w = area.right().saturating_sub(code_x).max(1) as usize;
+    let mut visual: Vec<(usize, usize, usize, bool)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let text = if r.kind.is_note() || r.kind == DiffKind::Hdr {
+            r.text.as_str()
+        } else {
+            code(r)
+        };
+        let ranges = crate::shared::syntax::wrap_ranges(text, code_w);
+        for (chunk_idx, (from, to)) in ranges.into_iter().enumerate() {
+            visual.push((i, from, to, chunk_idx == 0));
+        }
+    }
+
+    let h = area.height as usize;
+    app.diff_cursor = app.diff_cursor.min(rows.len().saturating_sub(1));
+    let cursor = app.diff_cursor;
+    let at = visual
+        .iter()
+        .position(|(i, _, _, first)| *i == cursor && *first)
+        .unwrap_or(0);
+    // Keep scroll inside a multi-slice cursor row when the user has already
+    // scrolled through it; only snap when none of the cursor's slices are in
+    // the viewport.
+    let win_end = app.diff_scroll.saturating_add(h).min(visual.len());
+    let cursor_visible = visual
+        .get(app.diff_scroll..win_end)
+        .is_some_and(|win| win.iter().any(|(i, _, _, _)| *i == cursor));
+    if !cursor_visible {
+        scroll_into_view(&mut app.diff_scroll, at, h, visual.len());
+    }
+    app.diff_scroll = app.diff_scroll.min(visual.len().saturating_sub(h));
+    let scroll = app.diff_scroll;
+    let focused = app.pane == Pane::DiffBody;
+    let query = app.diff_query.clone();
+    let mut placed: Vec<(Rect, usize)> = Vec::new();
+
+    for (slot_idx, (i, from, to, is_first)) in visual.iter().enumerate().skip(scroll) {
+        let row = slot_idx - scroll;
+        if row >= h {
+            break;
+        }
+        let y = area.y + row as u16;
+        let r = &rows[*i];
+        let bg = row_bg(r.kind);
+        let line_rect = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        };
+        placed.push((line_rect, *i));
+        fill(buf, line_rect, bg);
+        let base = Style::default().bg(bg);
+
+        if r.kind.is_note() {
+            let slice = r.text.get(*from..*to).unwrap_or("");
+            put(
+                buf,
+                area.x + 2,
+                y,
+                area.right(),
+                slice,
+                base.fg(row_fg(r.kind)),
+            );
+        } else {
+            if *is_first {
+                let num = if !r.ln.is_empty() { &r.ln } else { &r.lo };
+                put_right(buf, area.x + 5, y, num, base.fg(theme::gutter()));
+                let sign = match r.kind {
+                    DiffKind::Add => "+",
+                    DiffKind::Del => "-",
+                    _ => " ",
+                };
+                put(
+                    buf,
+                    area.x + 6,
+                    y,
+                    area.right(),
+                    sign,
+                    base.fg(row_fg(r.kind)),
+                );
+            }
+            let text = if r.kind == DiffKind::Hdr {
+                r.text.as_str()
+            } else {
+                code(r)
+            };
+            let slice = text.get(*from..*to).unwrap_or("");
+            let plain = base.fg(row_fg(r.kind));
+            if query.is_empty() {
+                put(buf, code_x, y, area.right(), slice, plain);
+            } else {
+                let mut hits = Vec::new();
+                let mut at = 0usize;
+                while let Some(m) = slice.get(at..).and_then(|t| find(t, &query)) {
+                    if m.is_empty() {
+                        break;
+                    }
+                    let range = at + m.start..at + m.end;
+                    if !slice.is_char_boundary(range.start) || !slice.is_char_boundary(range.end) {
+                        break;
+                    }
+                    at = range.end;
+                    hits.push(range);
+                }
+                if hits.is_empty() {
+                    put(buf, code_x, y, area.right(), slice, plain);
+                } else {
+                    let hit_style = plain.bg(theme::yellow()).fg(theme::bg());
+                    let mut cx = code_x;
+                    let mut pos = 0usize;
+                    for m in hits {
+                        if let Some(before) = slice.get(pos..m.start)
+                            && !before.is_empty()
+                        {
+                            cx = put(buf, cx, y, area.right(), before, plain);
+                        }
+                        if let Some(matched) = slice.get(m.start..m.end) {
+                            cx = put(buf, cx, y, area.right(), matched, hit_style);
+                        }
+                        pos = m.end;
+                    }
+                    if let Some(rest) = slice.get(pos..)
+                        && !rest.is_empty()
+                    {
+                        put(buf, cx, y, area.right(), rest, plain);
+                    }
+                }
+            }
+        }
+
+        if *i == cursor {
+            for x in area.x..area.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_bg(theme::sel());
+                }
+            }
+            let mark = if focused {
+                theme::cyan()
+            } else {
+                theme::sel_mark_idle()
+            };
+            put(
+                buf,
+                area.x,
+                y,
+                area.x + 1,
+                "▌",
+                Style::default().bg(theme::sel()).fg(mark),
+            );
+        }
+    }
+
+    for (slot, i) in placed {
+        app.hits.push(Region::rows(
+            Target::Pane(Pane::DiffBody),
+            slot,
+            1,
+            i,
+            i + 1,
+        ));
     }
 }
 
