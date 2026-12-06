@@ -431,18 +431,28 @@ pub fn create_worktree(repo_root: &str, branch: &str, label: &str) -> Res<String
             Ok(pane)
         }
         Err(err) => {
-            if run_git(
-                repo_root,
-                &["worktree", "remove", "--force", "--", &wt_str],
-                "git worktree remove",
-            )
-            .is_ok()
+            if worktree_on_branch(&wt_str, branch)
+                && run_git(
+                    repo_root,
+                    &["worktree", "remove", "--force", "--", &wt_str],
+                    "git worktree remove",
+                )
+                .is_ok()
             {
-                let _ = run_git(repo_root, &["branch", "-D", "--", branch], "git branch -D");
+                let _ = run_git(repo_root, &["branch", "-d", "--", branch], "git branch -d");
             }
             Err(err)
         }
     }
+}
+
+fn worktree_on_branch(wt_path: &str, expected_branch: &str) -> bool {
+    Command::new("git")
+        .args(["-C", wt_path, "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == expected_branch)
 }
 
 /// Closes the terminal block `pane`.
@@ -484,17 +494,29 @@ pub fn remove_worktree(pane: &str) -> Res<()> {
             stderr: format!("could not determine worktree path for {pane}"),
         });
     };
-    run_git(
-        &repo_root,
-        &["worktree", "remove", "--force", "--", &wt_path],
-        "git worktree remove",
-    )?;
-    if let Some(branch) = branch {
-        let _ = run_git(
+    if let Some(expected) = branch.as_deref()
+        && Path::new(&wt_path).exists()
+        && !worktree_on_branch(&wt_path, expected)
+    {
+        return Err(Error::Command {
+            args: "git worktree remove".into(),
+            status: None,
+            stderr: format!("refused to remove {wt_path}: no longer on branch {expected}"),
+        });
+    }
+    if Path::new(&wt_path).exists() {
+        run_git(
             &repo_root,
-            &["branch", "-D", "--", &branch],
-            "git branch -D",
-        );
+            &["worktree", "remove", "--force", "--", &wt_path],
+            "git worktree remove",
+        )?;
+    }
+    if let Some(branch) = branch {
+        run_git(
+            &repo_root,
+            &["branch", "-d", "--", &branch],
+            "git branch -d",
+        )?;
     }
     if let Ok(mut map) = tracked_worktrees().lock() {
         map.remove(pane);
@@ -511,15 +533,19 @@ fn is_agent_running(kind: &str, status: Option<&Value>, proc_info: Option<&Value
     let Some(fg) = proc_info.and_then(|p| p.get("foreground")) else {
         return false;
     };
+    let kind_base = Path::new(kind)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(kind);
     let fg_name = s(fg, "name");
     let fg_base = Path::new(&fg_name)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&fg_name);
-    if fg_base == kind {
+    if fg_base == kind_base {
         return true;
     }
-    parse_agent("", status, proc_info).is_some()
+    parse_agent("", status, proc_info).is_some_and(|a| a.kind.eq_ignore_ascii_case(kind_base))
 }
 
 /// Starts an interactive coding agent `kind` in `pane` and waits until the
@@ -530,13 +556,22 @@ pub fn start_agent(pane: &str, kind: &str) -> Res<()> {
     prompt(pane, kind)?;
 
     let deadline = Instant::now() + START_TIMEOUT;
-    while Instant::now() < deadline {
-        let status = call_json(&["block", "call", "program_status", "-b", pane]).ok();
-        let proc_info = call_json(&["block", "call", "process", "-b", pane]).ok();
-        if is_agent_running(kind, status.as_ref(), proc_info.as_ref()) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let timeout_flag = format!("--timeout={}ms", remaining.as_millis().max(50));
+        let status =
+            call_json(&[&timeout_flag, "block", "call", "program_status", "-b", pane]).ok();
+        let proc_info = call_json(&[&timeout_flag, "block", "call", "process", "-b", pane]).ok();
+        if Instant::now() <= deadline && is_agent_running(kind, status.as_ref(), proc_info.as_ref())
+        {
             return Ok(());
         }
-        std::thread::sleep(START_POLL);
+        let sleep_for = deadline
+            .checked_duration_since(Instant::now())
+            .map_or(Duration::ZERO, |rem| rem.min(START_POLL));
+        if sleep_for.is_zero() {
+            break;
+        }
+        std::thread::sleep(sleep_for);
     }
     Err(Error::Command {
         args: "rex start_agent".into(),
