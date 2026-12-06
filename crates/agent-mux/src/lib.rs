@@ -23,6 +23,7 @@
 use process_error::Result as Res;
 
 pub mod herdr;
+pub mod rex;
 
 /// What a coding agent is doing, as the multiplexer reports it.
 ///
@@ -234,7 +235,7 @@ pub trait Multiplexer: Sync + 'static {
 
 /// The backends that exist, in the order the picker would show them.
 pub fn all() -> &'static [&'static dyn Multiplexer] {
-    &[&herdr::Herdr]
+    &[&herdr::Herdr, &rex::Rex]
 }
 
 /// Chooses a named available backend, or the first one present.

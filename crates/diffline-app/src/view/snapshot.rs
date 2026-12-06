@@ -36,6 +36,7 @@ fn row(kind: Kind, old: Option<u32>, new: Option<u32>, text: &str) -> Row {
 pub fn seeded(keys: &str) -> App {
     let _ =
         crate::shared::settings::use_store(Box::new(crate::shared::settings::Memory::default()));
+    let _ = crate::shared::mux::use_mux(crate::shared::mux::all()[0]);
 
     let mut app = App::new(
         "/src/tuikit".into(),
