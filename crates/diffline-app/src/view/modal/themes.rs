@@ -17,7 +17,7 @@ pub(crate) fn themes(buf: &mut Buffer, area: Rect, app: &mut App) {
         .accent(theme::cyan())
         .size(Size::new(
             60,
-            (all.len() as u16 * 2 + 5).min(area.height - 2),
+            (all.len() as u16 * 2 + 5).min(area.height.saturating_sub(2)),
         ))
         .over_content()
         .open(buf, area);
@@ -47,7 +47,7 @@ pub(crate) fn themes(buf: &mut Buffer, area: Rect, app: &mut App) {
             buf,
             slot.area.x + 2,
             slot.area.y,
-            slot.area.right() - 12,
+            slot.area.right().saturating_sub(12),
             t.name(),
             s.fg(theme::bright()),
         );
@@ -55,13 +55,13 @@ pub(crate) fn themes(buf: &mut Buffer, area: Rect, app: &mut App) {
             buf,
             slot.area.x + 2,
             slot.area.y + 1,
-            slot.area.right() - 1,
+            slot.area.right().saturating_sub(1),
             t.about(),
             s.fg(theme::dimmer()),
         );
         // The accents themselves, so the list shows a theme rather than
         // naming one — the picker is already painted in whichever is chosen.
-        let mut x = slot.area.right() - 11;
+        let mut x = slot.area.right().saturating_sub(11);
         for c in [
             theme::green(),
             theme::yellow(),
@@ -69,7 +69,14 @@ pub(crate) fn themes(buf: &mut Buffer, area: Rect, app: &mut App) {
             theme::cyan(),
             theme::purple(),
         ] {
-            x = put(buf, x, slot.area.y, slot.area.right() - 1, "██", s.fg(c));
+            x = put(
+                buf,
+                x,
+                slot.area.y,
+                slot.area.right().saturating_sub(1),
+                "██",
+                s.fg(c),
+            );
         }
     }
 }

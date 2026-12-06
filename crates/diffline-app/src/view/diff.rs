@@ -45,14 +45,22 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
         "DIFF",
         hs.fg(theme::yellow()),
     );
-    let right = format!(
-        " blame {} │ ctx ±{}{} ",
-        if app.blame_on { "on" } else { "off" },
-        app.context,
-        // said only while it is on: a diff with whitespace left out is not
-        // the whole diff, and it should not be mistaken for one
-        if app.ignore_ws { " │ ws ignored" } else { "" }
-    );
+    let right = if area.width < 52 {
+        format!(
+            " ±{}{} ",
+            app.context,
+            if app.ignore_ws { " ws" } else { "" }
+        )
+    } else {
+        format!(
+            " blame {} │ ctx ±{}{} ",
+            if app.blame_on { "on" } else { "off" },
+            app.context,
+            // said only while it is on: a diff with whitespace left out is not
+            // the whole diff, and it should not be mistaken for one
+            if app.ignore_ws { " │ ws ignored" } else { "" }
+        )
+    };
     // The path gives way to the right-hand label rather than running under
     // it: knowing the blame is off matters more than the middle of a path.
     // When it must give way it is cut from the left, keeping the file's name:
@@ -121,14 +129,17 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             buf,
             body.x + 2,
             body.y,
-            area.right() - 1,
+            area.right().saturating_sub(1),
             &msg,
             Style::default().bg(theme::bg()).fg(color),
         );
         return;
     }
 
-    if app.split {
+    // Side-by-side splits the pane in two; below 60 columns each half has
+    // barely enough room for a line number and a dozen characters, so fall
+    // back to unified instead of crushing both sides.
+    if app.split && body.width >= 60 {
         draw_split(buf, body, app);
         return;
     }
@@ -144,10 +155,16 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     app.hits
         .push(Region::rows(Target::Pane(Pane::Diff), body, 1, scroll, len));
 
-    // The code's own columns, for `$` and the stop of `l`: the two number
-    // gutters, the blame column when it is on, the sign and its space.
-    let blame_cols = if app.blame_on { 30 } else { 0 };
-    app.code_cols = area.right().saturating_sub(body.x + 15 + blame_cols) as usize;
+    // On a phone-width terminal, two six-column line-number gutters and inline
+    // blame would eat half the screen; keep one compact line number instead.
+    let compact = body.width < 64;
+    let blame_cols = if app.blame_on && !compact { 30 } else { 0 };
+    let gutter_cols = if compact { 8 } else { 15 };
+    // The code's own columns, for `$` and the stop of `l`: the number
+    // gutter(s), the blame column when it is on, the sign and its space.
+    app.code_cols = area
+        .right()
+        .saturating_sub(body.x + gutter_cols + blame_cols) as usize;
 
     // Everything mutable is done with; from here the borrows are shared and
     // nothing is copied.
@@ -160,7 +177,7 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     let words = app.words.get(app.path()).unwrap_or(&empty_words);
     let empty_blame = Vec::new();
     let blame = app.blame_lines().unwrap_or(&empty_blame);
-    let blame_w: u16 = if app.blame_on { 30 } else { 0 };
+    let blame_w: u16 = blame_cols;
     let focused = app.pane == Pane::Diff;
 
     for (i, row) in app.diff_rows().iter().enumerate().skip(scroll) {
@@ -207,11 +224,23 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             put(buf, body.x, y, body.x + 1, "▌", base.fg(mark));
         }
 
-        // The two gutters, old side then new, as the design has them.
+        // The two gutters, old side then new, as the design has them — or one
+        // compact gutter on a narrow terminal.
         let num = |n: Option<u32>| n.map(|v| v.to_string()).unwrap_or_default();
-        put_right(buf, body.x + 6, y, &num(row.old), base.fg(theme::dimmer()));
-        put_right(buf, body.x + 12, y, &num(row.new), base.fg(theme::dimmer()));
-        let mut cx = body.x + 13;
+        let mut cx = if compact {
+            put_right(
+                buf,
+                body.x + 5,
+                y,
+                &num(row.new.or(row.old)),
+                base.fg(theme::dimmer()),
+            );
+            body.x + 6
+        } else {
+            put_right(buf, body.x + 6, y, &num(row.old), base.fg(theme::dimmer()));
+            put_right(buf, body.x + 12, y, &num(row.new), base.fg(theme::dimmer()));
+            body.x + 13
+        };
 
         if blame_w > 0 && row.kind.is_code() {
             let who = row

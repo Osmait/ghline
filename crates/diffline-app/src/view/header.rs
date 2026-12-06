@@ -6,14 +6,56 @@ use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use super::parts::{count_style, put_right_parts};
-use crate::app::App;
+use crate::app::{App, Pane};
 use crate::hit::{Region, Target};
+use crate::keys::Action;
 use crate::tui::theme;
 use crate::tui::{fill, pill, put, put_trunc};
+
+/// Narrowest terminal that can show the brand pill, every scope tab, and the
+/// full right-hand summary without colliding.
+const COMPACT_W: u16 = 72;
 
 pub(super) fn header_bar(buf: &mut Buffer, area: Rect, app: &mut App) {
     fill(buf, area, theme::panel());
     let base = Style::default().bg(theme::panel());
+
+    let (add, del) = app
+        .files
+        .iter()
+        .fold((0u32, 0u32), |(a, d), f| (a + f.add, d + f.del));
+
+    if area.width < COMPACT_W {
+        let right = put_right_parts(
+            buf,
+            area.right(),
+            0,
+            &[
+                (&format!("+{add}"), count_style(base, add, true)),
+                (" ", base),
+                (&format!("−{del} "), count_style(base, del, false)),
+            ],
+        );
+        let x = put(buf, 1, 0, right, "⎇ ", base.fg(theme::purple()));
+        let end = put_trunc(
+            buf,
+            x,
+            0,
+            right.saturating_sub(1),
+            &app.scope.to_string(),
+            base.fg(theme::bright()),
+        );
+        app.hits.push(Region::plain(
+            Target::Action(Action::ScopeNext),
+            Rect {
+                x: 1,
+                y: 0,
+                width: end.saturating_sub(1),
+                height: 1,
+            },
+        ));
+        return;
+    }
 
     let mut x = put(
         buf,
@@ -57,10 +99,6 @@ pub(super) fn header_bar(buf: &mut Buffer, area: Rect, app: &mut App) {
         x += 1;
     }
 
-    let (add, del) = app
-        .files
-        .iter()
-        .fold((0u32, 0u32), |(a, d), f| (a + f.add, d + f.del));
     let dim = base.fg(theme::dimmer());
     let rest = format!(
         "  │  {} files  │  {} queued ",
@@ -80,13 +118,56 @@ pub(super) fn header_bar(buf: &mut Buffer, area: Rect, app: &mut App) {
     );
 }
 
+/// Navigation and quick-action tabs on the rule under the header when the
+/// file tree is not drawn beside the diff, so every pane and modal is one tap
+/// away without a keyboard.
+pub(super) fn nav_tabs(buf: &mut Buffer, area: Rect, app: &mut App) {
+    let mut x = 1u16;
+    let tabs = [
+        (" files ", Target::TreeTab, app.pane == Pane::Tree),
+        (" diff ", Target::DiffTab, app.pane == Pane::Diff),
+        (" / ", Target::Action(Action::Search), false),
+        (" : ", Target::Action(Action::Commands), false),
+    ];
+    for (label, target, active) in tabs {
+        let w = label.width() as u16;
+        if x.saturating_add(w) > area.width.saturating_sub(8) {
+            break;
+        }
+        let style = if active {
+            pill(theme::yellow(), theme::panel())
+        } else {
+            pill(theme::dim(), theme::panel())
+        };
+        put(buf, x, 1, area.width, label, style);
+        app.hits.push(Region::plain(
+            target,
+            Rect {
+                x,
+                y: 1,
+                width: w,
+                height: 1,
+            },
+        ));
+        x = x.saturating_add(w).saturating_add(1);
+    }
+}
+
 /// The count of queued comments, as a tab hanging off the top edge.
 ///
-/// Only while the queue itself is hidden. It names its own key, because a
-/// pane you cannot see is a pane you have to be told how to open.
+/// Only while the queue itself is not shown beside the diff. It names its own
+/// key when there is room, and compresses to a short pill on narrow screens so
+/// it shares row 1 cleanly with [`nav_tabs`].
 pub(super) fn queue_tab(buf: &mut Buffer, area: Rect, app: &mut App) {
     let n = app.comments.len();
-    let label = if n == 0 {
+    let compact = area.width < 56;
+    let label = if compact {
+        if n == 0 {
+            " queue ".to_string()
+        } else {
+            format!(" ● {n} ")
+        }
+    } else if n == 0 {
         " no comments · ␣c ".to_string()
     } else {
         format!(" ● {n} queued · ␣c ")
@@ -97,15 +178,17 @@ pub(super) fn queue_tab(buf: &mut Buffer, area: Rect, app: &mut App) {
     }
     // On the rule under the header, right-aligned: out of the way of the code
     // and of the file names, and on the one row that is already a border.
+    let active = app.pane == Pane::Queue;
     let style = pill(
-        if n == 0 {
-            theme::dimmer()
-        } else {
+        if active || n > 0 {
             theme::yellow()
+        } else {
+            theme::dimmer()
         },
         theme::panel(),
     );
-    let x = area.width - w - 2;
+    let pad = if compact { 1 } else { 2 };
+    let x = area.width.saturating_sub(w + pad);
     put(buf, x, 1, area.width, &label, style);
     app.hits.push(Region::plain(
         Target::QueueTab,

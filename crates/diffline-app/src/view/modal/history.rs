@@ -17,15 +17,17 @@ use crate::tui::{Dialog, put, put_right, put_trunc, scroll_into_view};
 
 pub(crate) fn history(buf: &mut Buffer, area: Rect, app: &mut App) {
     let hits = app.history_hits();
+    let want_w = if area.width < 70 {
+        area.width.saturating_sub(4)
+    } else {
+        area.width.saturating_sub(8).min(100)
+    };
     let body = Dialog::new("HISTORY")
         .hint("⏎ review · esc")
         .accent(theme::orange())
         // A fixed height rather than one grown from the answer, so the box
         // does not jump the moment the log lands.
-        .size(Size::new(
-            area.width.saturating_sub(8).min(100),
-            area.height * 3 / 4,
-        ))
+        .size(Size::new(want_w, area.height * 3 / 4))
         .over_content()
         .open(buf, area);
 
@@ -101,8 +103,18 @@ pub(crate) fn history(buf: &mut Buffer, area: Rect, app: &mut App) {
             c.short(),
             s.fg(theme::yellow()),
         );
-        let when = format!("{} · {}", c.author, crate::shared::ago::since(c.when));
-        let rx = put_right(buf, slot.area.right() - 1, y, &when, s.fg(theme::dimmer()));
+        let rx = if slot.area.width >= 50 {
+            let when = format!("{} · {}", c.author, crate::shared::ago::since(c.when));
+            put_right(
+                buf,
+                slot.area.right().saturating_sub(1),
+                y,
+                &when,
+                s.fg(theme::dimmer()),
+            )
+        } else {
+            slot.area.right()
+        };
         put_trunc(
             buf,
             slot.area.x + 12,
