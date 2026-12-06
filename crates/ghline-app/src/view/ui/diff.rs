@@ -753,6 +753,9 @@ fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prep
                         break;
                     }
                     let range = at + m.start..at + m.end;
+                    if !slice.is_char_boundary(range.start) || !slice.is_char_boundary(range.end) {
+                        break;
+                    }
                     at = range.end;
                     hits.push(range);
                 }
@@ -763,14 +766,20 @@ fn draw_wrapped_unified(buf: &mut Buffer, area: Rect, app: &mut App, prep: &Prep
                     let mut cx = code_x;
                     let mut pos = 0usize;
                     for m in hits {
-                        if m.start > pos {
-                            cx = put(buf, cx, y, area.right(), &slice[pos..m.start], plain);
+                        if let Some(before) = slice.get(pos..m.start)
+                            && !before.is_empty()
+                        {
+                            cx = put(buf, cx, y, area.right(), before, plain);
                         }
-                        cx = put(buf, cx, y, area.right(), &slice[m.start..m.end], hit_style);
+                        if let Some(matched) = slice.get(m.start..m.end) {
+                            cx = put(buf, cx, y, area.right(), matched, hit_style);
+                        }
                         pos = m.end;
                     }
-                    if pos < slice.len() {
-                        put(buf, cx, y, area.right(), &slice[pos..], plain);
+                    if let Some(rest) = slice.get(pos..)
+                        && !rest.is_empty()
+                    {
+                        put(buf, cx, y, area.right(), rest, plain);
                     }
                 }
             }
