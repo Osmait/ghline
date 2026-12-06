@@ -11,10 +11,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Pane};
 use crate::hit::{Region, Target};
-use crate::keys::Action;
 use crate::model::Kind;
 use crate::tui::theme;
-use crate::tui::{fill, hline, pill, put, put_right, put_trunc, scroll_into_view, skel_bar, vline};
+use crate::tui::{fill, hline, put, put_right, put_trunc, scroll_into_view, skel_bar, vline};
 
 /// One line of code, coloured by the lexer where it has something to say.
 ///
@@ -35,9 +34,8 @@ struct Code<'a> {
 }
 
 pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
-    app.diff_width = area.width;
     let use_split = app.split && area.width >= 60;
-    let wrapped = !use_split && app.is_wrapped(area.width);
+    let wrapped = !use_split && area.width < 64;
 
     let head = Rect { height: 1, ..area };
     fill(buf, head, theme::panel());
@@ -50,97 +48,27 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
         "DIFF",
         hs.fg(theme::yellow()),
     );
-    let room = if area.width < 52 {
-        let ctx = format!(
+    let right = if area.width < 52 {
+        format!(
             " ±{}{} ",
             app.context,
             if app.ignore_ws { " ws" } else { "" }
-        );
-        let mut rx = put_right(buf, area.right(), area.y, &ctx, hs.fg(theme::dimmer()));
-        let wrap_label = " wrap ";
-        let wrap_w = wrap_label.width() as u16;
-        if rx > x + wrap_w + 3 {
-            let wx = rx.saturating_sub(wrap_w);
-            put(
-                buf,
-                wx,
-                area.y,
-                rx,
-                wrap_label,
-                if wrapped {
-                    pill(theme::yellow(), theme::panel())
-                } else {
-                    hs.fg(theme::dimmer())
-                },
-            );
-            app.hits.push(Region::plain(
-                Target::Action(Action::Wrap),
-                Rect {
-                    x: wx,
-                    y: area.y,
-                    width: wrap_w,
-                    height: 1,
-                },
-            ));
-            rx = wx;
-        }
-        if !wrapped && rx > x + 9 {
-            let rx_r = rx.saturating_sub(3);
-            put(buf, rx_r, area.y, rx, " › ", hs.fg(theme::bright()));
-            app.hits.push(Region::plain(
-                Target::Pan(16),
-                Rect {
-                    x: rx_r,
-                    y: area.y,
-                    width: 3,
-                    height: 1,
-                },
-            ));
-            let rx_l = rx_r.saturating_sub(3);
-            put(buf, rx_l, area.y, rx_r, " ‹ ", hs.fg(theme::bright()));
-            app.hits.push(Region::plain(
-                Target::Pan(-16),
-                Rect {
-                    x: rx_l,
-                    y: area.y,
-                    width: 3,
-                    height: 1,
-                },
-            ));
-            rx = rx_l;
-        }
-        rx.saturating_sub(1)
+        )
     } else {
-        let right = format!(
-            " blame {} │ ctx ±{}{}{} ",
+        format!(
+            " blame {} │ ctx ±{}{} ",
             if app.blame_on { "on" } else { "off" },
             app.context,
             // said only while it is on: a diff with whitespace left out is not
             // the whole diff, and it should not be mistaken for one
-            if app.ignore_ws { " │ ws ignored" } else { "" },
-            if app.wrap == Some(true) {
-                " │ wrap"
-            } else {
-                ""
-            }
-        );
-        // The path gives way to the right-hand label rather than running under
-        // it: knowing the blame is off matters more than the middle of a path.
-        // When it must give way it is cut from the left, keeping the file's name:
-        // cut from the right, two files of one folder read the same.
-        put_right(
-            buf,
-            area.right(),
-            area.y,
-            &right,
-            hs.fg(if app.blame_on {
-                theme::yellow()
-            } else {
-                theme::dimmer()
-            }),
-        );
-        area.right().saturating_sub(right.width() as u16 + 1)
+            if app.ignore_ws { " │ ws ignored" } else { "" }
+        )
     };
+    // The path gives way to the right-hand label rather than running under
+    // it: knowing the blame is off matters more than the middle of a path.
+    // When it must give way it is cut from the left, keeping the file's name:
+    // cut from the right, two files of one folder read the same.
+    let room = area.right().saturating_sub(right.width() as u16 + 1);
     let cols = room.saturating_sub(x + 2) as usize;
     put_trunc(
         buf,
@@ -149,6 +77,17 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
         room,
         &crate::tui::tail(app.path(), cols),
         hs.fg(theme::bright()),
+    );
+    put_right(
+        buf,
+        area.right(),
+        area.y,
+        &right,
+        hs.fg(if app.blame_on {
+            theme::yellow()
+        } else {
+            theme::dimmer()
+        }),
     );
     hline(buf, area.x, area.y + 1, area.width, theme::border_soft());
 
@@ -1141,27 +1080,5 @@ mod tests {
             a.wrapped_lines.len() >= 2,
             "the wrapped line map should track each drawn slice"
         );
-    }
-
-    #[test]
-    fn toggling_wrap_off_on_mobile_reveals_clickable_horizontal_pan_buttons() {
-        use crate::shared::key::{Button, Motion, Mouse};
-        let mut a = app();
-        a.wrap = Some(false);
-        let mut term = Terminal::new(TestBackend::new(40, 20)).unwrap();
-        term.draw(|f| draw(f, &mut a)).unwrap();
-
-        let pan_right = a
-            .hits
-            .iter()
-            .find(|r| matches!(r.target, Target::Pan(d) if d > 0))
-            .copied()
-            .expect("unwrapped mobile diff should show a pan-right button");
-        a.on_mouse(Mouse {
-            col: pan_right.area.x + 1,
-            row: pan_right.area.y,
-            what: Motion::Down(Button::Left),
-        });
-        assert!(a.hscroll > 0, "tapping › should pan horizontally");
     }
 }

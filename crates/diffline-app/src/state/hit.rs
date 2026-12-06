@@ -29,8 +29,6 @@ pub enum Target {
     FinderTab(usize),
     /// A clickable button or chip that invokes a keymap action directly.
     Action(Action),
-    /// A horizontal pan button in the diff header (negative = left, positive = right).
-    Pan(i16),
 }
 
 pub type Region = crate::tui::hit::Region<Target>;
