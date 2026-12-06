@@ -36,6 +36,15 @@ pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App) {
         return;
     }
 
+    if area.width < 80 {
+        if app.pane == Pane::FileView {
+            draw_file(buf, area, app);
+        } else {
+            draw_tree(buf, area, app);
+        }
+        return;
+    }
+
     let tree_w = TREE_W.min(area.width / 2);
     let tree = Rect {
         x: area.x,

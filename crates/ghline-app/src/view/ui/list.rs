@@ -20,28 +20,45 @@ pub(crate) fn tabs(buf: &mut Buffer, area: Rect, app: &mut App) {
     let mut x = area.x;
     let mut active_span = (0u16, 0u16);
 
+    let compact = area.width < 64;
     for (i, t) in TABS.iter().enumerate() {
         let active = i == app.tab;
-        let count = match t.id {
-            "issues" => repo.issues.to_string(),
-            "prs" => repo.prs.to_string(),
-            _ => String::new(),
+        let label = if compact {
+            match t.id {
+                "issues" => "Iss",
+                "prs" => "PRs",
+                "actions" => "CI",
+                "files" => "Files",
+                "agents" => "Ag",
+                _ => t.label,
+            }
+        } else {
+            t.label
+        };
+        let count = if compact {
+            String::new()
+        } else {
+            match t.id {
+                "issues" => repo.issues.to_string(),
+                "prs" => repo.prs.to_string(),
+                _ => String::new(),
+            }
         };
         let bg = if active {
             theme::tab_active_bg()
         } else {
             theme::panel()
         };
-        let label_w = 2
-            + 1
-            + 1
-            + t.label.width() as u16
+        let pad = if compact { 1u16 } else { 2u16 };
+        let label_w = pad
+            + if compact { 0 } else { 2 }
+            + label.width() as u16
             + if count.is_empty() {
                 0
             } else {
                 count.width() as u16 + 1
             }
-            + 2;
+            + pad;
         let cell = Rect {
             x,
             y,
@@ -51,15 +68,17 @@ pub(crate) fn tabs(buf: &mut Buffer, area: Rect, app: &mut App) {
         fill(buf, cell, bg);
 
         let base = Style::default().bg(bg);
-        let mut cx = x + 2;
-        cx = put(buf, cx, y, area.right(), t.key, base.fg(theme::dimmer()));
-        cx = put(buf, cx, y, area.right(), " ", base);
+        let mut cx = x + pad;
+        if !compact {
+            cx = put(buf, cx, y, area.right(), t.key, base.fg(theme::dimmer()));
+            cx = put(buf, cx, y, area.right(), " ", base);
+        }
         cx = put(
             buf,
             cx,
             y,
             area.right(),
-            t.label,
+            label,
             base.fg(if active {
                 theme::bright()
             } else {

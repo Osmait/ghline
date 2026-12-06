@@ -36,7 +36,7 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
     // They are pushed in drawing order, which is what puts a modal in front.
     app.hits.clear();
 
-    if area.height < 8 || area.width < 40 {
+    if area.height < 8 || area.width < 30 {
         put(
             buf,
             0,
@@ -61,11 +61,11 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
         x: 0,
         y: 2,
         width: area.width,
-        height: area.height - 2 - footer_h,
+        height: area.height.saturating_sub(2 + footer_h),
     };
     let footer = Rect {
         x: 0,
-        y: area.height - footer_h,
+        y: area.height.saturating_sub(footer_h),
         width: area.width,
         height: footer_h,
     };
@@ -75,11 +75,16 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
 
     let sidebar_w: u16 = 34;
     // logs and diff take the full width, as in the design; below 90 columns
-    // there is not enough room for it whatever the reader asked for
+    // the sidebar cannot sit beside the content, so focusing `Pane::Repos`
+    // gives it the full body instead of leaving focus in an invisible pane.
     app.sidebar_shown =
         app.sidebar && !matches!(app.view, View::Logs | View::Diff) && area.width >= 90;
     if !app.sidebar_shown {
-        draw_content(buf, body, app);
+        if app.pane == crate::app::Pane::Repos && !matches!(app.view, View::Logs | View::Diff) {
+            sidebar::draw(buf, body, app);
+        } else {
+            draw_content(buf, body, app);
+        }
     } else {
         let side = Rect {
             x: 0,
@@ -96,6 +101,13 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
             height: body.height,
         };
         draw_content(buf, content, app);
+    }
+
+    // On narrow screens where side panes do not sit beside content, draw
+    // one-tap navigation tabs along the top rule so every pane and back
+    // action is reachable without a keyboard.
+    if area.width < 80 || (!app.sidebar_shown && area.width < 90) {
+        header::nav_tabs(buf, area, app);
     }
 
     status::draw(buf, footer, app);
@@ -196,5 +208,113 @@ pub fn review(state: ReviewState) -> (Color, &'static str) {
         ReviewState::ChangesRequested => (theme::red(), "✗"),
         ReviewState::Dismissed => (theme::dim(), "⊘"),
         ReviewState::Commented => (theme::yellow(), "●"),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "assertions"
+)]
+mod tests {
+    use super::*;
+    use crate::app::hit::Target;
+    use crate::app::{Modal, Pane};
+    use crate::shared::key::{Button, Motion, Mouse};
+    use crate::tui::probe;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        probe::screen(&term)
+    }
+
+    #[test]
+    fn a_phone_width_terminal_renders_ghline_and_navigates_with_taps() {
+        let mut app = crate::fixture::app();
+        let screen = render(&mut app, 38, 22);
+        assert!(
+            !screen.contains("terminal too small"),
+            "38x22 should render the UI:\n{screen}"
+        );
+
+        let repos_tab = app
+            .hits
+            .iter()
+            .find(|r| r.target == Target::FocusPane(Pane::Repos))
+            .copied()
+            .expect("narrow list shows a repos tab");
+        app.on_mouse(Mouse {
+            col: repos_tab.area.x + 1,
+            row: repos_tab.area.y,
+            what: Motion::Down(Button::Left),
+        });
+        assert_eq!(app.pane, Pane::Repos);
+
+        let screen = render(&mut app, 38, 22);
+        assert!(
+            screen.contains("REPOSITORIES"),
+            "tapping repos opens the solo repository pane:\n{screen}"
+        );
+
+        let finder_btn = app
+            .hits
+            .iter()
+            .find(|r| r.target == Target::OpenFinder)
+            .copied()
+            .expect("narrow bar exposes the finder button");
+        app.on_mouse(Mouse {
+            col: finder_btn.area.x + 1,
+            row: finder_btn.area.y,
+            what: Motion::Down(Button::Left),
+        });
+        assert_eq!(app.modal, Some(Modal::Finder));
+    }
+
+    #[test]
+    fn narrow_pr_diff_wraps_long_lines_and_offers_a_back_tap() {
+        let mut app = crate::fixture::app();
+        app.open_diff();
+        app.pane = Pane::DiffBody;
+        let screen = render(&mut app, 40, 22);
+        assert!(
+            !screen.contains("terminal too small"),
+            "diff should render at 40x22:\n{screen}"
+        );
+
+        let back = app
+            .hits
+            .iter()
+            .find(|r| r.target == Target::Back)
+            .copied()
+            .expect("diff view on narrow screen shows a back button");
+        app.on_mouse(Mouse {
+            col: back.area.x + 1,
+            row: back.area.y,
+            what: Motion::Down(Button::Left),
+        });
+        assert_eq!(
+            app.pane,
+            Pane::Files,
+            "first back tap returns to diff files"
+        );
+
+        render(&mut app, 40, 22);
+        let back = app
+            .hits
+            .iter()
+            .find(|r| r.target == Target::Back)
+            .copied()
+            .expect("diff files view still shows a back button");
+        app.on_mouse(Mouse {
+            col: back.area.x + 1,
+            row: back.area.y,
+            what: Motion::Down(Button::Left),
+        });
+        assert_ne!(app.view, View::Diff, "second back tap leaves the diff view");
     }
 }

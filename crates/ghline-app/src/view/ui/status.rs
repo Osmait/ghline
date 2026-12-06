@@ -5,12 +5,13 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use crate::actions::FlashKind;
+use crate::app::hit::{Region, Target};
 use crate::app::{App, Cmd, Pane, View};
 use crate::data::Kind;
 use crate::tui::theme;
 use crate::tui::{bold, fill, hline, pill, put, put_right};
 
-pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &App) {
+pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App) {
     hline(buf, area.x, area.y, area.width, theme::border());
 
     let y = area.y + 1;
@@ -66,6 +67,15 @@ pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &App) {
         &format!(" {mode_label} "),
         bold(pill(mode_color, theme::bg())),
     );
+    app.hits.push(Region::plain(
+        Target::OpenCommand,
+        Rect {
+            x: area.x + 1,
+            y,
+            width: x.saturating_sub(area.x + 1),
+            height: 1,
+        },
+    ));
 
     let on_pr = app.actionable_pr();
     let pr_keys = if on_pr {
@@ -149,8 +159,18 @@ pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &App) {
             format!("{}/{}", app.item_idx(items.len()) + 1, items.len())
         }
     };
-    let position = format!("{counter}  {}/{}", app.login(), app.repo_label());
-    let pos_x = put_right(buf, area.right() - 1, y, &position, base.fg(theme::dim()));
+    let position = if area.width < 64 {
+        counter
+    } else {
+        format!("{counter}  {}/{}", app.login(), app.repo_label())
+    };
+    let pos_x = put_right(
+        buf,
+        area.right().saturating_sub(1),
+        y,
+        &position,
+        base.fg(theme::dim()),
+    );
 
     // the last action's notice replaces the help text while it lasts
     let (text, color) = match &app.flash {

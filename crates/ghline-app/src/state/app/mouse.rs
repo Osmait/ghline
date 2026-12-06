@@ -17,7 +17,7 @@ use crate::shared::key::{Button, Motion, Mouse};
 use crate::shared::nav::step as step_sel;
 
 use super::hit::{Region, Target};
-use super::{App, NodeKind, Pane};
+use super::{App, Cmd, Modal, NodeKind, Pane};
 
 /// Lines the wheel moves per notch. Three is the common terminal default and
 /// reads as a nudge rather than a jump.
@@ -108,6 +108,27 @@ impl App {
 
         match region.target {
             Target::Tab(i) => self.pick_tab(i),
+            Target::Back => self.back(),
+            Target::FocusPane(p) => {
+                if p == Pane::Repos {
+                    self.sidebar = true;
+                }
+                self.pane = p;
+            }
+            Target::OpenDiff => self.open_diff(),
+            Target::OpenFinder => self.open_finder(),
+            Target::OpenAccounts => {
+                self.modal = Some(Modal::Accounts);
+                self.acc_sel = self.acc;
+            }
+            Target::OpenHelp => {
+                self.modal = Some(Modal::Help);
+                self.help_scroll = 0;
+            }
+            Target::OpenCommand => {
+                self.cmd = Some(Cmd::Colon);
+                self.cmd_text.clear();
+            }
 
             Target::Finder => {
                 if let Some(i) = index {
@@ -170,20 +191,41 @@ impl App {
                 if let Some(i) = index {
                     self.select_in(pane, i);
                 }
-                // A double click drills in, the way `enter` does. On a pane of
-                // flowing text there is nothing to drill into, so the click
-                // just leaves the focus there.
-                // A job of the logs' tree is a folder of steps, and folders
-                // fold on a double click everywhere else.
+                let has_pane = |p: Pane| self.hits.iter().any(|r| r.target == Target::Pane(p));
+                // A double click drills in, the way `enter` does. On a narrow
+                // solo-pane screen where the paired content pane is not drawn,
+                // a single tap opens the chosen item straight away; folders
+                // and CI jobs fold on a single click everywhere.
                 let job = pane == Pane::Tree
                     && index.is_some_and(|i| {
                         self.flat_tree()
                             .get(i)
                             .is_some_and(|n| n.kind == NodeKind::Job)
                     });
-                if repeat && job {
+                let diff_dir = pane == Pane::Files
+                    && index.is_some_and(|i| {
+                        matches!(
+                            self.file_rows().get(i).map(|r| &r.entry),
+                            Some(crate::shared::tree::Entry::Dir(_))
+                        )
+                    });
+                let fs_dir = pane == Pane::FileTree
+                    && index.is_some_and(|i| self.fs_rows().get(i).is_some_and(|r| r.is_dir));
+                let solo_open = index.is_some()
+                    && match pane {
+                        Pane::Repos => !has_pane(Pane::List),
+                        Pane::Files => !diff_dir && !has_pane(Pane::DiffBody),
+                        Pane::FileTree => !fs_dir && !has_pane(Pane::FileView),
+                        Pane::Tree => !job && !has_pane(Pane::Log),
+                        _ => false,
+                    };
+                if job {
                     self.fold_job();
-                } else if repeat && (index.is_some() || is_text(pane)) {
+                } else if diff_dir
+                    || fs_dir
+                    || solo_open
+                    || (repeat && (index.is_some() || is_text(pane)))
+                {
                     self.enter();
                 }
             }
@@ -255,7 +297,15 @@ impl App {
                 self.dispatch_sel = step_sel(self.dispatch_sel, d, self.dispatch_dests().len());
             }
             // a tab bar is one row tall; there is nothing to scroll through
-            Target::Tab(_) | Target::FinderSource(_) => {}
+            Target::Tab(_)
+            | Target::FinderSource(_)
+            | Target::Back
+            | Target::FocusPane(_)
+            | Target::OpenDiff
+            | Target::OpenFinder
+            | Target::OpenAccounts
+            | Target::OpenHelp
+            | Target::OpenCommand => {}
         }
     }
 }
