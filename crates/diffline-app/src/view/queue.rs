@@ -3,6 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Pane};
 use crate::hit::{Region, Target};
@@ -20,8 +21,14 @@ pub(super) fn queue(buf: &mut Buffer, area: Rect, app: &mut App) {
         .open(buf, area);
 
     // The footer names the target and what sending would do.
-    let foot_y = area.bottom() - 2;
-    hline(buf, area.x, foot_y - 1, area.width, theme::border_soft());
+    let foot_y = area.bottom().saturating_sub(2);
+    hline(
+        buf,
+        area.x,
+        foot_y.saturating_sub(1),
+        area.width,
+        theme::border_soft(),
+    );
     let fs = Style::default().bg(theme::panel_alt());
     // A pending new agent wins over the running one: it is what sending would
     // actually reach, and a footer naming the other would be a lie at exactly
@@ -46,20 +53,36 @@ pub(super) fn queue(buf: &mut Buffer, area: Rect, app: &mut App) {
         buf,
         area.x + 3,
         foot_y,
-        area.right() - 6,
+        area.right().saturating_sub(6),
         &who,
         fs.fg(theme::fg()),
     );
-    put_right(buf, area.right() - 1, foot_y, &pick, fs.fg(theme::dimmer()));
+    put_right(
+        buf,
+        area.right().saturating_sub(1),
+        foot_y,
+        &pick,
+        fs.fg(theme::dimmer()),
+    );
+    app.hits.push(Region::plain(
+        Target::Action(Action::Agents),
+        Rect {
+            x: area.x,
+            y: foot_y,
+            width: area.width,
+            height: 1,
+        },
+    ));
 
     // the keys as the keymap has them — these said `a`, `S` and `c`, which
     // stopped being the keys when they moved behind the leader
     let send = format!(" {send_key} · send {} ", app.comments.len());
     let ready = !app.comments.is_empty();
+    let send_y = area.bottom().saturating_sub(1);
     put(
         buf,
         area.x + 1,
-        area.bottom() - 1,
+        send_y,
         area.right(),
         &send,
         Style::default()
@@ -74,6 +97,15 @@ pub(super) fn queue(buf: &mut Buffer, area: Rect, app: &mut App) {
                 theme::dimmer()
             }),
     );
+    app.hits.push(Region::plain(
+        Target::Action(Action::Send),
+        Rect {
+            x: area.x + 1,
+            y: send_y,
+            width: (send.width() as u16).min(area.width.saturating_sub(1)),
+            height: 1,
+        },
+    ));
 
     let list = Rect {
         y: area.y + 2,

@@ -69,6 +69,12 @@ impl App {
         self.pane = panes[j];
     }
 
+    /// Shows or hides the file tree. The mouse's way in when the tree is
+    /// hidden or collapsed on a narrow terminal.
+    pub fn toggle_tree_pane(&mut self) {
+        self.toggle_pane(Pane::Tree);
+    }
+
     /// Shows or hides the review queue. The mouse's way in, since the tab
     /// that says how many are queued is also the thing you click to open it.
     pub fn toggle_queue_pane(&mut self) {

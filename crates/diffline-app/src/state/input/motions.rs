@@ -97,7 +97,21 @@ impl App {
         if rows.is_empty() {
             return;
         }
-        let target_row = if self.split {
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let target_row = if !self.wrapped_lines.is_empty() {
+            let lines = &self.wrapped_lines;
+            let top = self.diff_scroll.min(lines.len() - 1);
+            let bottom = top
+                .saturating_add(self.view_height.saturating_sub(1))
+                .min(lines.len() - 1);
+            let target = match where_to {
+                Place::Top => top,
+                Place::Middle => top + bottom.saturating_sub(top) / 2,
+                Place::Bottom => bottom,
+            };
+            lines[target]
+        } else if effective_split {
             let pairs = crate::model::pair_rows(rows);
             if pairs.is_empty() {
                 return;
@@ -210,7 +224,15 @@ impl App {
     /// `zz`, `zt`, `zb`: move the window rather than the cursor.
     pub(super) fn scroll_cursor_to(&mut self, where_to: Place) {
         let h = self.view_height.max(1);
-        let at = if self.split {
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let at = if !self.wrapped_lines.is_empty() {
+            let cursor = self.cursor;
+            self.wrapped_lines
+                .iter()
+                .position(|&r| r == cursor)
+                .unwrap_or(0)
+        } else if effective_split {
             let cursor = self.cursor;
             crate::model::pair_rows(self.diff_rows())
                 .iter()
@@ -241,13 +263,18 @@ impl App {
             return;
         }
         let h = self.view_height.max(1);
-        // The window counts in drawn lines, which in the split view are pairs
-        // of rows while the cursor still counts in rows. `None` marks the
-        // unified view, where the two units are the same thing.
-        let pairs = self
-            .split
-            .then(|| crate::model::pair_rows(self.diff_rows()));
-        let lines = pairs.as_ref().map_or(self.diff_rows().len(), Vec::len);
+        // The window counts in drawn lines, which in split view are pairs of
+        // rows and in wrapped mode are wrapped slices while the cursor still
+        // counts in logical rows.
+        let effective_split =
+            self.split_active.unwrap_or(self.split) && self.wrapped_lines.is_empty();
+        let pairs = effective_split.then(|| crate::model::pair_rows(self.diff_rows()));
+        let wrapped = !self.wrapped_lines.is_empty();
+        let lines = if wrapped {
+            self.wrapped_lines.len()
+        } else {
+            pairs.as_ref().map_or(self.diff_rows().len(), Vec::len)
+        };
         if lines == 0 {
             return;
         }
@@ -258,12 +285,19 @@ impl App {
         let cursor = self.cursor;
         let rows = self.diff_rows();
         // The line the cursor sits on, in window units.
-        let at = match &pairs {
-            Some(ps) => ps
+        let at = if wrapped {
+            self.wrapped_lines
                 .iter()
-                .position(|p| [p.left, p.right, p.header].contains(&Some(cursor)))
-                .unwrap_or(0),
-            None => cursor,
+                .position(|&r| r == cursor)
+                .unwrap_or(0)
+        } else {
+            match &pairs {
+                Some(ps) => ps
+                    .iter()
+                    .position(|p| [p.left, p.right, p.header].contains(&Some(cursor)))
+                    .unwrap_or(0),
+                None => cursor,
+            }
         };
         let bottom = (scroll + h - 1).min(lines - 1);
         let target = at.clamp(scroll, bottom);
@@ -278,17 +312,24 @@ impl App {
         let mut line = target as i64;
         let mut landed = None;
         while (scroll as i64..=bottom as i64).contains(&line) {
-            landed = match &pairs {
-                Some(ps) => {
-                    let p = &ps[line as usize];
-                    if p.header.is_some() {
-                        None
-                    } else {
-                        p.right.or(p.left)
+            landed = if wrapped {
+                self.wrapped_lines
+                    .get(line as usize)
+                    .copied()
+                    .filter(|&r| rows.get(r).is_some_and(|row| row.kind.is_code()))
+            } else {
+                match &pairs {
+                    Some(ps) => {
+                        let p = &ps[line as usize];
+                        if p.header.is_some() {
+                            None
+                        } else {
+                            p.right.or(p.left)
+                        }
                     }
+                    None => ((line as usize) < rows.len() && rows[line as usize].kind.is_code())
+                        .then_some(line as usize),
                 }
-                None => ((line as usize) < rows.len() && rows[line as usize].kind.is_code())
-                    .then_some(line as usize),
             };
             if landed.is_some() {
                 break;
@@ -477,6 +518,7 @@ impl App {
         self.cursor = first_code(self.diff_rows(), 0);
         self.anchor = None;
         self.diff_scroll = 0;
+        self.wrapped_lines.clear();
         // A new file starts at the left, the way opening one in an editor does
         self.hscroll = 0;
     }

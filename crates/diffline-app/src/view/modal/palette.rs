@@ -13,7 +13,10 @@ pub(crate) fn palette(buf: &mut Buffer, area: Rect, app: &mut App) {
     let body = Dialog::new(":")
         .hint("⏎ run · esc")
         .accent(theme::purple())
-        .size(Size::new(70, (hits.len() as u16 + 6).min(area.height - 2)))
+        .size(Size::new(
+            70,
+            (hits.len() as u16 + 6).min(area.height.saturating_sub(2)),
+        ))
         .over_content()
         .open(buf, area);
 
@@ -48,13 +51,13 @@ pub(crate) fn palette(buf: &mut Buffer, area: Rect, app: &mut App) {
             buf,
             slot.area.x + 2,
             slot.area.y,
-            slot.area.right() - 10,
+            slot.area.right().saturating_sub(10),
             label,
             slot.style.fg(theme::bright()),
         );
         put_right(
             buf,
-            slot.area.right() - 1,
+            slot.area.right().saturating_sub(1),
             slot.area.y,
             key,
             slot.style.fg(theme::dimmer()),

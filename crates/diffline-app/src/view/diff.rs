@@ -34,6 +34,10 @@ struct Code<'a> {
 }
 
 pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
+    let use_split = app.split && area.width >= 60;
+    app.split_active = Some(use_split);
+    let wrapped = !use_split && area.width < 64;
+
     let head = Rect { height: 1, ..area };
     fill(buf, head, theme::panel());
     let hs = Style::default().bg(theme::panel());
@@ -45,14 +49,22 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
         "DIFF",
         hs.fg(theme::yellow()),
     );
-    let right = format!(
-        " blame {} │ ctx ±{}{} ",
-        if app.blame_on { "on" } else { "off" },
-        app.context,
-        // said only while it is on: a diff with whitespace left out is not
-        // the whole diff, and it should not be mistaken for one
-        if app.ignore_ws { " │ ws ignored" } else { "" }
-    );
+    let right = if area.width < 52 {
+        format!(
+            " ±{}{} ",
+            app.context,
+            if app.ignore_ws { " ws" } else { "" }
+        )
+    } else {
+        format!(
+            " blame {} │ ctx ±{}{} ",
+            if app.blame_on { "on" } else { "off" },
+            app.context,
+            // said only while it is on: a diff with whitespace left out is not
+            // the whole diff, and it should not be mistaken for one
+            if app.ignore_ws { " │ ws ignored" } else { "" }
+        )
+    };
     // The path gives way to the right-hand label rather than running under
     // it: knowing the blame is off matters more than the middle of a path.
     // When it must give way it is cut from the left, keeping the file's name:
@@ -93,6 +105,7 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     let len = app.diff_rows().len();
 
     if len == 0 {
+        app.wrapped_lines.clear();
         let state = app.diff_state();
         if state.is_loading() {
             let avail = body.width.saturating_sub(12);
@@ -121,14 +134,18 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             buf,
             body.x + 2,
             body.y,
-            area.right() - 1,
+            area.right().saturating_sub(1),
             &msg,
             Style::default().bg(theme::bg()).fg(color),
         );
         return;
     }
 
-    if app.split {
+    // Side-by-side splits the pane in two; below 60 columns each half has
+    // barely enough room for a line number and a dozen characters, so fall
+    // back to unified instead of crushing both sides.
+    if use_split {
+        app.wrapped_lines.clear();
         draw_split(buf, body, app);
         return;
     }
@@ -139,15 +156,28 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     // this is the only place it is known.
     app.view_height = height;
     let cursor = app.cursor;
+
+    // On a phone-width terminal, two six-column line-number gutters and inline
+    // blame would eat half the screen; keep one compact line number instead.
+    let compact = body.width < 64;
+    let blame_cols = if app.blame_on && !compact { 30 } else { 0 };
+    let gutter_cols = if compact { 8 } else { 15 };
+    // The code's own columns, for `$` and the stop of `l`: the number
+    // gutter(s), the blame column when it is on, the sign and its space.
+    app.code_cols = area
+        .right()
+        .saturating_sub(body.x + gutter_cols + blame_cols) as usize;
+
+    if wrapped {
+        draw_wrapped(buf, area, body, app, compact, blame_cols);
+        return;
+    }
+
+    app.wrapped_lines.clear();
     scroll_into_view(&mut app.diff_scroll, cursor, height, len);
     let scroll = app.diff_scroll;
     app.hits
         .push(Region::rows(Target::Pane(Pane::Diff), body, 1, scroll, len));
-
-    // The code's own columns, for `$` and the stop of `l`: the two number
-    // gutters, the blame column when it is on, the sign and its space.
-    let blame_cols = if app.blame_on { 30 } else { 0 };
-    app.code_cols = area.right().saturating_sub(body.x + 15 + blame_cols) as usize;
 
     // Everything mutable is done with; from here the borrows are shared and
     // nothing is copied.
@@ -160,7 +190,7 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
     let words = app.words.get(app.path()).unwrap_or(&empty_words);
     let empty_blame = Vec::new();
     let blame = app.blame_lines().unwrap_or(&empty_blame);
-    let blame_w: u16 = if app.blame_on { 30 } else { 0 };
+    let blame_w: u16 = blame_cols;
     let focused = app.pane == Pane::Diff;
 
     for (i, row) in app.diff_rows().iter().enumerate().skip(scroll) {
@@ -207,11 +237,23 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             put(buf, body.x, y, body.x + 1, "▌", base.fg(mark));
         }
 
-        // The two gutters, old side then new, as the design has them.
+        // The two gutters, old side then new, as the design has them — or one
+        // compact gutter on a narrow terminal.
         let num = |n: Option<u32>| n.map(|v| v.to_string()).unwrap_or_default();
-        put_right(buf, body.x + 6, y, &num(row.old), base.fg(theme::dimmer()));
-        put_right(buf, body.x + 12, y, &num(row.new), base.fg(theme::dimmer()));
-        let mut cx = body.x + 13;
+        let mut cx = if compact {
+            put_right(
+                buf,
+                body.x + 5,
+                y,
+                &num(row.new.or(row.old)),
+                base.fg(theme::dimmer()),
+            );
+            body.x + 6
+        } else {
+            put_right(buf, body.x + 6, y, &num(row.old), base.fg(theme::dimmer()));
+            put_right(buf, body.x + 12, y, &num(row.new), base.fg(theme::dimmer()));
+            body.x + 13
+        };
 
         if blame_w > 0 && row.kind.is_code() {
             let who = row
@@ -248,7 +290,7 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             cx,
             y,
             end,
-            Code {
+            &Code {
                 text: &row.text,
                 spans: coloured(row.kind, spans.get(i), tints()),
                 word: words.get(i).cloned().flatten(),
@@ -424,7 +466,7 @@ fn draw_split(buf: &mut Buffer, body: Rect, app: &mut App) {
                 at_x + 7,
                 y,
                 end,
-                Code {
+                &Code {
                     text: &row.text,
                     spans: coloured(row.kind, spans.get(i), tints()),
                     word: words.get(i).cloned().flatten(),
@@ -441,6 +483,226 @@ fn draw_split(buf: &mut Buffer, body: Rect, app: &mut App) {
         app.hits
             .push(Region::rows(Target::Pane(Pane::Diff), slot, 1, i, i + 1));
     }
+}
+
+/// Unified diff with soft-wrapped lines, so long lines stay readable on narrow
+/// screens without horizontal panning.
+fn draw_wrapped(
+    buf: &mut Buffer,
+    area: Rect,
+    body: Rect,
+    app: &mut App,
+    compact: bool,
+    blame_cols: u16,
+) {
+    let code_w = app.code_cols.max(1);
+    let mut visual: Vec<(usize, std::ops::Range<usize>, bool)> = Vec::new();
+    for (i, row) in app.diff_rows().iter().enumerate() {
+        let badge = app.comment_head_at(row);
+        let first_w = if badge > 0 {
+            let badge_w = format!(" ● {badge} ").width();
+            code_w.saturating_sub(badge_w).max(1)
+        } else {
+            code_w
+        };
+        for (chunk_idx, range) in wrap_ranges_first(&row.text, first_w, code_w)
+            .into_iter()
+            .enumerate()
+        {
+            visual.push((i, range, chunk_idx == 0));
+        }
+    }
+    app.wrapped_lines.clear();
+    app.wrapped_lines
+        .extend(visual.iter().map(|(row_idx, _, _)| *row_idx));
+
+    let cursor = app.cursor;
+    let height = body.height as usize;
+    let at = visual
+        .iter()
+        .position(|(i, _, first)| *i == cursor && *first)
+        .unwrap_or(0);
+    // Keep scroll inside a multi-slice cursor row when the user has already
+    // scrolled through it; only snap when none of the cursor's slices are in
+    // the viewport.
+    let win_end = app.diff_scroll.saturating_add(height).min(visual.len());
+    let cursor_visible = visual
+        .get(app.diff_scroll..win_end)
+        .is_some_and(|win| win.iter().any(|(i, _, _)| *i == cursor));
+    if !cursor_visible {
+        scroll_into_view(&mut app.diff_scroll, at, height, visual.len());
+    } else {
+        app.diff_scroll = app
+            .diff_scroll
+            .min(visual.len().saturating_sub(height.max(1)));
+    }
+    let scroll = app.diff_scroll;
+
+    let mut placed: Vec<(Rect, usize)> = Vec::new();
+    let (lo, hi) = app.span();
+    let visual_mode = app.visual();
+    let empty_spans = Vec::new();
+    let spans = app.spans.get(app.path()).unwrap_or(&empty_spans);
+    let empty_words = Vec::new();
+    let words = app.words.get(app.path()).unwrap_or(&empty_words);
+    let empty_blame = Vec::new();
+    let blame = app.blame_lines().unwrap_or(&empty_blame);
+    let focused = app.pane == Pane::Diff;
+    let rows = app.diff_rows();
+
+    for (n, (i, range, is_first)) in visual.iter().enumerate().skip(scroll) {
+        let y = body.y + (n - scroll) as u16;
+        if y >= body.bottom() {
+            break;
+        }
+        let Some(row) = rows.get(*i) else { continue };
+        let on_cursor = *i == app.cursor;
+        let in_sel = visual_mode && *i >= lo && *i <= hi;
+
+        let (mut bg, fg, sign_fg) = match row.kind {
+            Kind::Added => (theme::diff_add_bg(), theme::green(), theme::green()),
+            Kind::Deleted => (theme::diff_del_bg(), theme::red(), theme::red()),
+            Kind::Header => (theme::panel(), theme::cyan_soft(), theme::dimmer()),
+            Kind::Context => (theme::bg(), theme::fg(), theme::dimmer()),
+        };
+        if in_sel {
+            bg = theme::sel();
+        }
+        if on_cursor {
+            bg = theme::sel_mark_idle();
+        }
+
+        let line = Rect {
+            x: body.x,
+            y,
+            width: body.width,
+            height: 1,
+        };
+        placed.push((line, *i));
+        fill(buf, line, bg);
+        let base = Style::default().bg(bg);
+
+        if on_cursor || in_sel {
+            let mark = if visual_mode {
+                theme::purple()
+            } else if focused {
+                theme::yellow()
+            } else {
+                theme::sel_mark_idle()
+            };
+            put(buf, body.x, y, body.x + 1, "▌", base.fg(mark));
+        }
+
+        let mut cx = if compact {
+            if *is_first {
+                let num = row
+                    .new
+                    .or(row.old)
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                put_right(buf, body.x + 5, y, &num, base.fg(theme::dimmer()));
+            }
+            body.x + 6
+        } else {
+            if *is_first {
+                let num = |n: Option<u32>| n.map(|v| v.to_string()).unwrap_or_default();
+                put_right(buf, body.x + 6, y, &num(row.old), base.fg(theme::dimmer()));
+                put_right(buf, body.x + 12, y, &num(row.new), base.fg(theme::dimmer()));
+            }
+            body.x + 13
+        };
+
+        if blame_cols > 0 && *is_first && row.kind.is_code() {
+            let who = row
+                .new
+                .and_then(|n| blame.get(n as usize - 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            put_trunc(
+                buf,
+                cx,
+                y,
+                cx + blame_cols,
+                who,
+                base.fg(theme::dimmer()).add_modifier(Modifier::ITALIC),
+            );
+        }
+        cx += blame_cols;
+
+        let sign = if *is_first { row.sign() } else { " " };
+        cx = put(buf, cx, y, area.right(), sign, base.fg(sign_fg));
+        cx += 1;
+
+        let badge = if *is_first {
+            app.comment_head_at(row)
+        } else {
+            0
+        };
+        let end = if badge > 0 {
+            let label = format!(" ● {badge} ");
+            put_right(buf, area.right(), y, &label, base.fg(theme::yellow()))
+        } else {
+            area.right()
+        };
+
+        draw_styled_slice(
+            buf,
+            cx,
+            y,
+            end,
+            range.start,
+            range.end,
+            &Code {
+                text: &row.text,
+                spans: coloured(row.kind, spans.get(*i), tints()),
+                word: words.get(*i).cloned().flatten(),
+                plain: base.fg(fg),
+                skip: 0,
+            },
+        );
+    }
+
+    for (slot, i) in placed {
+        app.hits
+            .push(Region::rows(Target::Pane(Pane::Diff), slot, 1, i, i + 1));
+    }
+}
+
+/// Splits `text` into display-width slices of at most `max_cols` columns,
+/// always returning at least one range so empty lines still occupy a row.
+#[cfg(test)]
+fn wrap_ranges(text: &str, max_cols: usize) -> Vec<std::ops::Range<usize>> {
+    wrap_ranges_first(text, max_cols, max_cols)
+}
+
+/// Like [`wrap_ranges`], allowing a narrower budget on the first slice (for
+/// example to leave room for a right-aligned comment badge).
+fn wrap_ranges_first(
+    text: &str,
+    first_cols: usize,
+    rest_cols: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    if first_cols == 0 || rest_cols == 0 || text.is_empty() {
+        out.push(0..text.len());
+        return out;
+    }
+    let mut start = 0usize;
+    let mut used = 0usize;
+    let mut limit = first_cols;
+    for (i, c) in text.char_indices() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > limit && start < i {
+            out.push(start..i);
+            start = i;
+            used = w;
+            limit = rest_cols;
+        } else {
+            used += w;
+        }
+    }
+    out.push(start..text.len());
+    out
 }
 
 /// Whether the theme in force gives added and deleted lines a ground.
@@ -465,34 +727,46 @@ fn coloured(
     }
 }
 
-fn draw_code(buf: &mut Buffer, x: u16, y: u16, max: u16, code: Code<'_>) {
-    let Code {
-        text,
-        spans,
-        word,
-        plain,
-        skip,
-    } = code;
-    // Where the visible part of the line starts. Everything below counts in
-    // bytes from the start of the whole line, not of the visible part, because
-    // that is what the colour spans are written in.
-    let start = skip_cols(text, skip);
-    let spans: &[crate::shared::syntax::Span] = spans.map_or(&[], Vec::as_slice);
+fn draw_code(buf: &mut Buffer, x: u16, y: u16, max: u16, code: &Code<'_>) {
+    let start = skip_cols(code.text, code.skip);
+    let spans: &[crate::shared::syntax::Span] = code.spans.map_or(&[], Vec::as_slice);
 
-    if spans.is_empty() && word.is_none() {
-        put_trunc(buf, x, y, max, &text[start..], plain);
+    if spans.is_empty() && code.word.is_none() {
+        put_trunc(buf, x, y, max, &code.text[start..], code.plain);
         return;
     }
 
     // One column is held back for the mark when there is more than fits.
     let room = max.saturating_sub(x) as usize;
-    let cut = cut_at(&text[start..], room.saturating_sub(1));
-    let end = start + cut.unwrap_or(text.len() - start);
+    let cut = cut_at(&code.text[start..], room.saturating_sub(1));
+    let end = start + cut.unwrap_or(code.text.len() - start);
     let limit = if cut.is_some() {
         max.saturating_sub(1)
     } else {
         max
     };
+
+    let cx = draw_styled_slice(buf, x, y, limit, start, end, code);
+    if cut.is_some() {
+        put(buf, cx, y, max, "…", code.plain.fg(theme::dimmer()));
+    }
+}
+
+/// Paints `code.text[start..end]` with syntax spans and word-diff reverse video.
+fn draw_styled_slice(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    limit: u16,
+    start: usize,
+    end: usize,
+    code: &Code<'_>,
+) -> u16 {
+    let text = code.text;
+    let spans: &[crate::shared::syntax::Span] = code.spans.map_or(&[], Vec::as_slice);
+    if spans.is_empty() && code.word.is_none() {
+        return put(buf, x, y, limit, &text[start..end], code.plain);
+    }
 
     // Every byte the style can change at, in order and clipped to what is on
     // screen; between two of them it cannot, so each stretch is one `put`.
@@ -501,7 +775,7 @@ fn draw_code(buf: &mut Buffer, x: u16, y: u16, max: u16, code: Code<'_>) {
     for s in spans {
         marks.extend([s.from, s.to]);
     }
-    if let Some(w) = &word {
+    if let Some(w) = &code.word {
         marks.extend([w.start, w.end]);
     }
     marks.retain(|m| (start..=end).contains(m) && text.is_char_boundary(*m));
@@ -518,9 +792,10 @@ fn draw_code(buf: &mut Buffer, x: u16, y: u16, max: u16, code: Code<'_>) {
         let mut style = spans
             .get(si)
             .filter(|s| s.from <= from && to <= s.to)
-            .map_or(plain, |s| plain.fg(kind_color(s.kind)));
+            .map_or(code.plain, |s| code.plain.fg(kind_color(s.kind)));
         // reversed, as git's diff-highlight does: it reads in every theme
-        if word
+        if code
+            .word
             .as_ref()
             .is_some_and(|w| w.start <= from && to <= w.end)
         {
@@ -528,9 +803,7 @@ fn draw_code(buf: &mut Buffer, x: u16, y: u16, max: u16, code: Code<'_>) {
         }
         cx = put(buf, cx, y, limit, &text[from..to], style);
     }
-    if cut.is_some() {
-        put(buf, cx, y, max, "…", plain.fg(theme::dimmer()));
-    }
+    cx
 }
 
 /// The byte index `cols` columns into `text`, or its end if it is shorter.
@@ -596,7 +869,7 @@ mod tests {
             plain: Style::default(),
             skip: 0,
         };
-        draw_code(&mut buf, 0, 0, 30, code);
+        draw_code(&mut buf, 0, 0, 30, &code);
         let reversed: String = (0..30)
             .filter_map(|x| buf.cell((x, 0)))
             .filter(|c| c.style().add_modifier.contains(Modifier::REVERSED))
@@ -804,5 +1077,46 @@ mod tests {
     #[test]
     fn no_room_at_all_cuts_at_the_start() {
         assert_eq!(cut_at("anything", 0), Some(0));
+    }
+
+    #[test]
+    fn wrap_ranges_preserves_every_character_within_width() {
+        let text = "slot.area.right().saturating_sub(12)";
+        let chunks = wrap_ranges(text, 10);
+        assert!(chunks.len() >= 4, "expected wrapped slices: {chunks:?}");
+        let joined: String = chunks.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(joined, text);
+        for r in chunks {
+            assert!(text[r].width() <= 10);
+        }
+    }
+
+    #[test]
+    fn a_phone_width_diff_wraps_long_lines_so_the_tail_is_readable() {
+        let mut a = app();
+        a.tree_opened_narrow = true;
+        a.rows.insert(
+            "src/a.rs".into(),
+            vec![Row {
+                kind: Kind::Added,
+                old: None,
+                new: Some(1),
+                text: "let x = slot.area.right().saturating_sub(12); // TAIL_END".into(),
+            }],
+        );
+        a.spans.clear();
+        a.cursor = 0;
+
+        let mut term = Terminal::new(TestBackend::new(40, 20)).unwrap();
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(
+            screen.contains("TAIL_END"),
+            "the wrapped continuation should show the end of the line:\n{screen}"
+        );
+        assert!(
+            a.wrapped_lines.len() >= 2,
+            "the wrapped line map should track each drawn slice"
+        );
     }
 }

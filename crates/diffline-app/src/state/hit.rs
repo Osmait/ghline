@@ -7,6 +7,7 @@
 //! drifting the first time a pane changes.
 
 use crate::app::Pane;
+use crate::keys::Action;
 
 /// What a click can land on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,10 +19,16 @@ pub enum Target {
     /// A row of a modal. While one is up it owns the keyboard, and it owns
     /// the mouse on the same terms.
     Modal,
+    /// The tab that opens or focuses the file tree when it is not beside the diff.
+    TreeTab,
+    /// The tab that returns focus to the diff from a full-width side pane.
+    DiffTab,
     /// The tab that shows the queue count while the queue is hidden.
     QueueTab,
     /// One of the finder's tabs, by index into `FinderTab::ALL`.
     FinderTab(usize),
+    /// A clickable button or chip that invokes a keymap action directly.
+    Action(Action),
 }
 
 pub type Region = crate::tui::hit::Region<Target>;

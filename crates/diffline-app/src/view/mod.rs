@@ -40,14 +40,27 @@ use crate::tui::{clear, hline, put, vline};
 /// The file tree's width, and the queue's. Both fixed: the diff is what the
 /// screen is for, and it takes whatever is left.
 const TREE_W: u16 = 32;
+const TREE_W_COMPACT: u16 = 24;
 pub(super) const QUEUE_W: u16 = 44;
+
+/// Below this there is not enough room for a header, a status bar and a
+/// readable line of code. Wide enough for a phone terminal in portrait mode.
+const MIN_W: u16 = 30;
+const MIN_H: u16 = 10;
+
+/// Narrowest terminal that can show a side pane beside the diff. Below these,
+/// the tree opens full-width by default and focusing any side pane gives it
+/// the whole body instead of leaving focus in an invisible pane.
+const TREE_MIN_W: u16 = 80;
+const TREE_WIDE_W: u16 = 110;
+const QUEUE_MIN_W: u16 = 150;
 
 pub fn draw(f: &mut Frame<'_>, app: &mut App) {
     let area = f.area();
     let buf = f.buffer_mut();
     clear(buf, area, theme::bg());
 
-    if area.height < 10 || area.width < 60 {
+    if area.height < MIN_H || area.width < MIN_W {
         put(
             buf,
             0,
@@ -85,64 +98,91 @@ pub fn draw(f: &mut Frame<'_>, app: &mut App) {
     header::header_bar(buf, header, app);
     hline(buf, 0, 1, area.width, theme::border());
 
-    // The side panes give way on a narrow terminal rather than squeezing the
-    // diff into nothing: reading the change is the job.
-    let tree_w = if app.tree_shown && area.width >= 110 {
-        TREE_W
-    } else {
-        0
-    };
-    let queue_w = if app.queue_shown && area.width >= 150 {
-        QUEUE_W
-    } else {
-        0
-    };
     let body = Rect {
         y: body.y + 1,
         height: body.height - 1,
         ..body
     };
 
-    // Each pane's whole rectangle goes in *before* the pane draws, so the
-    // row regions it records land on top — the hit list is read newest-first.
-    // The other order was a bug that made every row click dead: the pane's
-    // rectangle shadowed its own rows, and a click focused without selecting.
-    if tree_w > 0 {
-        let r = Rect {
-            width: tree_w,
-            ..body
-        };
-        app.hits.push(Region::plain(Target::Pane(Pane::Tree), r));
-        tree::tree(buf, r, app);
-        vline(buf, tree_w, body.y, body.height, theme::border());
+    // The side panes give way on a narrow terminal rather than squeezing the
+    // diff into nothing: reading the change is the job. On phone-width screens
+    // where the tree cannot sit beside the diff, open on the file tree once by
+    // default so the reader sees what changed first and can close it to read.
+    let tree_beside = app.tree_shown && area.width >= TREE_MIN_W;
+    let queue_beside = app.queue_shown && area.width >= QUEUE_MIN_W;
+    if area.width < TREE_MIN_W && app.tree_shown && !app.tree_opened_narrow {
+        app.tree_opened_narrow = true;
+        if app.pane == Pane::Diff {
+            app.pane = Pane::Tree;
+        }
     }
-    if queue_w > 0 {
-        let x = area.width - queue_w;
-        vline(buf, x - 1, body.y, body.height, theme::border());
-        let r = Rect {
-            x,
-            width: queue_w,
-            ..body
-        };
-        app.hits.push(Region::plain(Target::Pane(Pane::Queue), r));
-        queue::queue(buf, r, app);
-    }
-    let mid_x = tree_w + u16::from(tree_w > 0);
-    let mid_w = area
-        .width
-        .saturating_sub(mid_x)
-        .saturating_sub(queue_w + u16::from(queue_w > 0));
-    let mid = Rect {
-        x: mid_x,
-        width: mid_w,
-        ..body
+    let solo_pane = match app.pane {
+        Pane::Tree if !tree_beside => Some(Pane::Tree),
+        Pane::Queue if !queue_beside => Some(Pane::Queue),
+        _ => None,
     };
-    app.hits.push(Region::plain(Target::Pane(Pane::Diff), mid));
-    diff::diff(buf, mid, app);
 
-    // Drawn last of the body, over the diff's top edge: while the queue is
-    // away this is the only thing saying how much is in it.
-    if queue_w == 0 {
+    if let Some(solo) = solo_pane {
+        app.hits.push(Region::plain(Target::Pane(solo), body));
+        match solo {
+            Pane::Tree => tree::tree(buf, body, app),
+            Pane::Queue => queue::queue(buf, body, app),
+            Pane::Diff => diff::diff(buf, body, app),
+        }
+    } else {
+        let tree_w = if !tree_beside {
+            0
+        } else if area.width >= TREE_WIDE_W {
+            TREE_W
+        } else {
+            TREE_W_COMPACT
+        };
+        let queue_w = if queue_beside { QUEUE_W } else { 0 };
+
+        // Each pane's whole rectangle goes in *before* the pane draws, so the
+        // row regions it records land on top — the hit list is read newest-first.
+        // The other order was a bug that made every row click dead: the pane's
+        // rectangle shadowed its own rows, and a click focused without selecting.
+        if tree_w > 0 {
+            let r = Rect {
+                width: tree_w,
+                ..body
+            };
+            app.hits.push(Region::plain(Target::Pane(Pane::Tree), r));
+            tree::tree(buf, r, app);
+            vline(buf, tree_w, body.y, body.height, theme::border());
+        }
+        if queue_w > 0 {
+            let x = area.width - queue_w;
+            vline(buf, x - 1, body.y, body.height, theme::border());
+            let r = Rect {
+                x,
+                width: queue_w,
+                ..body
+            };
+            app.hits.push(Region::plain(Target::Pane(Pane::Queue), r));
+            queue::queue(buf, r, app);
+        }
+        let mid_x = tree_w + u16::from(tree_w > 0);
+        let mid_w = area
+            .width
+            .saturating_sub(mid_x)
+            .saturating_sub(queue_w + u16::from(queue_w > 0));
+        let mid = Rect {
+            x: mid_x,
+            width: mid_w,
+            ..body
+        };
+        app.hits.push(Region::plain(Target::Pane(Pane::Diff), mid));
+        diff::diff(buf, mid, app);
+    }
+
+    // Drawn last of the body, over the top rule: when a side pane is away or a
+    // solo pane took over the body, these tabs keep every pane one click away.
+    if !tree_beside || solo_pane.is_some() {
+        header::nav_tabs(buf, area, app);
+    }
+    if !queue_beside {
         header::queue_tab(buf, area, app);
     }
 
@@ -307,5 +347,78 @@ mod tests {
             screen.contains("MARKER"),
             "the diff is the point and should survive a narrow terminal"
         );
+    }
+
+    #[test]
+    fn a_phone_width_terminal_opens_on_the_tree_and_switches_to_solo_panes() {
+        // Below 60 columns used to stop at "terminal too small". Now a phone
+        // screen opens with the file tree visible by default, and closing it
+        // or focusing another pane shows that pane full-width.
+        let mut a = app();
+        let mut term = Terminal::new(TestBackend::new(38, 20)).unwrap();
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(
+            !screen.contains("terminal too small"),
+            "a 38x20 screen should render the UI:\n{screen}"
+        );
+        assert!(
+            screen.contains("CHANGES") && screen.contains("a.rs"),
+            "a phone screen should open with the file tree visible:\n{screen}"
+        );
+
+        a.pane = Pane::Diff;
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(
+            screen.contains("MARKER"),
+            "closing the tree shows the diff full-width:\n{screen}"
+        );
+
+        a.pane = Pane::Queue;
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(
+            screen.contains("REVIEW QUEUE"),
+            "focusing the queue on a narrow screen should show it full-width:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn split_view_falls_back_to_unified_on_a_mobile_screen() {
+        let mut a = app();
+        a.tree_opened_narrow = true;
+        a.split = true;
+        let mut term = Terminal::new(TestBackend::new(40, 20)).unwrap();
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(
+            screen.contains("MARKER"),
+            "the diff should remain readable even when split is toggled on:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn every_modal_draws_cleanly_at_phone_width() {
+        for modal in [
+            Modal::Finder,
+            Modal::Palette,
+            Modal::Themes,
+            Modal::Comment,
+            Modal::Agents,
+            Modal::History,
+            Modal::Deps,
+            Modal::Help,
+        ] {
+            let mut a = app();
+            a.modal = Some(modal);
+            let mut term = Terminal::new(TestBackend::new(36, 20)).unwrap();
+            term.draw(|f| draw(f, &mut a)).unwrap();
+            let screen = probe::screen(&term);
+            assert!(
+                !screen.contains("terminal too small"),
+                "modal {modal:?} should render at 36x20:\n{screen}"
+            );
+        }
     }
 }

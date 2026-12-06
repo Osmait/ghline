@@ -115,7 +115,10 @@ impl App {
                     self.flash(format!("scope → {label}"));
                 }
             }
+            Target::TreeTab => self.toggle_tree_pane(),
+            Target::DiffTab => self.pane = Pane::Diff,
             Target::QueueTab => self.toggle_queue_pane(),
+            Target::Action(action) => self.run(action, 1),
             Target::FinderTab(i) => {
                 if let Some(t) = crate::app::FinderTab::ALL.get(i) {
                     self.finder_tab = *t;
@@ -138,17 +141,26 @@ impl App {
                 // Going somewhere is what a click means; what it selects
                 // there depends on the pane, and a double click drills in the
                 // way `enter` does.
+                let diff_visible = self
+                    .hits
+                    .iter()
+                    .any(|r| r.target == Target::Pane(Pane::Diff));
                 self.pane = pane;
                 match (pane, index) {
                     (Pane::Tree, Some(i)) => {
-                        // a row of the tree, which may be a folder: a double
-                        // click opens a file's diff and folds a folder
+                        // A folder folds on a single click; a file opens the
+                        // diff on a double click when the diff is already
+                        // beside it, or on a single tap in solo-pane mode.
                         let file = self.tree_select(i);
-                        if repeat {
-                            if file {
-                                self.pane = Pane::Diff;
-                            } else {
-                                self.tree_enter();
+                        if !file {
+                            self.tree_enter();
+                        } else if repeat || !diff_visible {
+                            self.pane = Pane::Diff;
+                            // A solo-pane tap replaces the tree with the diff;
+                            // clear repeat history so a follow-up tap at the
+                            // same cell does not open a comment immediately.
+                            if !diff_visible {
+                                self.last_click = None;
                             }
                         }
                     }
@@ -942,5 +954,115 @@ mod tests {
             .expect("the frame is a region too");
         a.on_mouse(ev(Motion::ScrollDown, outer.area.x, outer.area.y));
         assert_eq!(a.sel, sel, "the frame is not a list");
+    }
+
+    #[test]
+    fn a_single_click_on_a_folder_folds_and_unfolds_it() {
+        let mut a = app();
+        with_rows(&mut a, 4);
+        draw_wide(&mut a);
+
+        let (x, y) = cell_of(&a, Pane::Tree, 0);
+        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
+        assert!(a.tree_folds.folded.contains("src"), "first click folds");
+
+        draw_wide(&mut a);
+        let (x, y) = cell_of(&a, Pane::Tree, 0);
+        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
+        assert!(a.tree_folds.folded.is_empty(), "second click unfolds");
+    }
+
+    #[test]
+    fn on_a_mobile_screen_every_pane_and_file_is_one_tap_away() {
+        let mut a = app();
+        with_rows(&mut a, 8);
+        a.files.push(file("src/b.rs"));
+        a.rows.insert("src/b.rs".into(), Vec::new());
+
+        let draw_narrow = |a: &mut App| {
+            let Ok(mut term) = Terminal::new(TestBackend::new(40, 20));
+            let Ok(_) = term.draw(|f| crate::view::draw(f, a));
+        };
+
+        draw_narrow(&mut a);
+        assert_eq!(
+            a.pane,
+            Pane::Tree,
+            "mobile opens on the file tree by default"
+        );
+
+        let (x, y) = cell_of(&a, Pane::Tree, tree_row_of(&a, 1));
+        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
+        assert_eq!(a.file_idx, 1, "tapping a file selects it");
+        assert_eq!(a.pane, Pane::Diff, "and opens its diff in one tap");
+
+        draw_narrow(&mut a);
+        let tree_tab = a
+            .hits
+            .iter()
+            .find(|r| r.target == Target::TreeTab)
+            .copied()
+            .expect("mobile shows a files tab");
+        a.on_mouse(ev(
+            Motion::Down(Button::Left),
+            tree_tab.area.x + 1,
+            tree_tab.area.y,
+        ));
+        assert_eq!(a.pane, Pane::Tree, "tapping files reopens the solo tree");
+
+        draw_narrow(&mut a);
+        let queue_tab = a
+            .hits
+            .iter()
+            .find(|r| r.target == Target::QueueTab)
+            .copied()
+            .expect("mobile shows a queue tab");
+        a.on_mouse(ev(
+            Motion::Down(Button::Left),
+            queue_tab.area.x + 1,
+            queue_tab.area.y,
+        ));
+        assert_eq!(a.pane, Pane::Queue);
+
+        draw_narrow(&mut a);
+        let agents_btn = a
+            .hits
+            .iter()
+            .find(|r| r.target == Target::Action(crate::keys::Action::Agents))
+            .copied()
+            .expect("the queue's agent footer is clickable");
+        a.on_mouse(ev(
+            Motion::Down(Button::Left),
+            agents_btn.area.x + 1,
+            agents_btn.area.y,
+        ));
+        assert_eq!(a.modal, Some(Modal::Agents));
+    }
+
+    #[test]
+    fn clicking_the_visual_pill_opens_a_comment_on_the_dragged_range() {
+        let mut a = app();
+        with_rows(&mut a, 12);
+        draw_wide(&mut a);
+
+        let (x, y) = cell_of(&a, Pane::Diff, 2);
+        a.on_mouse(ev(Motion::Down(Button::Left), x, y));
+        let (x2, y2) = cell_of(&a, Pane::Diff, 4);
+        a.on_mouse(ev(Motion::Drag(Button::Left), x2, y2));
+        assert!(a.visual());
+
+        draw_wide(&mut a);
+        let note_pill = a
+            .hits
+            .iter()
+            .find(|r| r.target == Target::Action(crate::keys::Action::Note))
+            .copied()
+            .expect("visual mode turns the mode pill into a note trigger");
+        a.on_mouse(ev(
+            Motion::Down(Button::Left),
+            note_pill.area.x + 1,
+            note_pill.area.y,
+        ));
+        assert_eq!(a.modal, Some(Modal::Comment));
     }
 }

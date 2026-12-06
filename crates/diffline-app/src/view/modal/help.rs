@@ -65,9 +65,11 @@ pub(crate) fn help(buf: &mut Buffer, area: Rect, app: &mut App) {
         top += 1;
     }
 
-    // Two to a line, and as many lines as fit: the rest scroll into view
-    // with j/k and the wheel, and the header says there are more.
-    let lines = rows.len().div_ceil(2);
+    // Two to a line on desktop, one on a narrow terminal, and as many lines as
+    // fit: the rest scroll into view with j/k and the wheel, and the header
+    // says there are more.
+    let cols = if m.width < 60 { 1 } else { 2 };
+    let lines = rows.len().div_ceil(cols);
     let room = (m.bottom().saturating_sub(1).saturating_sub(top)) as usize;
     app.help_scroll = app.help_scroll.min(lines.saturating_sub(room));
     let scroll = app.help_scroll;
@@ -80,30 +82,47 @@ pub(crate) fn help(buf: &mut Buffer, area: Rect, app: &mut App) {
         );
         put_right(
             buf,
-            m.right() - 2,
+            m.right().saturating_sub(2),
             m.y + 2,
             &where_,
             base.fg(theme::dimmer()),
         );
     }
 
-    let half = m.width / 2;
+    let col_w = if cols == 2 {
+        m.width / 2
+    } else {
+        m.width.saturating_sub(2)
+    };
+    let key_w = KEY_W.min(col_w.saturating_sub(4));
     for (i, (spec, action)) in rows.iter().enumerate() {
-        let col = i % 2;
-        let Some(line) = (i / 2).checked_sub(scroll) else {
+        let col = i % cols;
+        let Some(line) = (i / cols).checked_sub(scroll) else {
             continue;
         };
         if line >= room {
             break;
         }
         let y = top + line as u16;
-        let x = m.x + 2 + col as u16 * half;
-        put(buf, x, y, x + KEY_W, spec, base.fg(theme::yellow()));
+        let x = m.x + 2 + col as u16 * col_w;
+        let col_right = if cols == 2 {
+            x.saturating_add(col_w).saturating_sub(1)
+        } else {
+            m.right().saturating_sub(2)
+        };
+        put(
+            buf,
+            x,
+            y,
+            x.saturating_add(key_w),
+            spec,
+            base.fg(theme::yellow()),
+        );
         put_trunc(
             buf,
-            x + KEY_W,
+            x.saturating_add(key_w),
             y,
-            x + half - 1,
+            col_right,
             action.about(),
             base.fg(theme::dim()),
         );

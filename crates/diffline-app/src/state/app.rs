@@ -170,12 +170,22 @@ pub struct App {
     /// Side by side rather than one column: old on the left, new on the
     /// right. `␣v` switches.
     pub split: bool,
+    /// Whether the last drawn frame actually used split layout (false when a
+    /// narrow terminal fell back to unified), so motions stay in sync.
+    pub split_active: Option<bool>,
+    /// Logical diff row for each drawn visual line when soft-wrap is active,
+    /// so wheel and touch scrolling move in visual lines without fighting
+    /// `scroll_into_view`.
+    pub wrapped_lines: Vec<usize>,
     /// The comment being drafted is about the file, not about any line in
     /// it. Set when a note is started with the tree in focus.
     pub about_file: bool,
     /// Whether the file tree is on screen. Open to begin with: which files
     /// changed is the first question a review asks.
     pub tree_shown: bool,
+    /// Tracks whether a narrow terminal already opened on the file tree once,
+    /// so closing it to read a diff does not snap focus back to the tree.
+    pub tree_opened_narrow: bool,
     /// Whether the review queue is on screen. Closed to begin with: it is
     /// empty until there is something to put in it, and until then it is a
     /// third of the width spent on nothing. The floating tab keeps the count
@@ -285,8 +295,11 @@ impl App {
             agent_idx: 0,
             new_kind: None,
             split: false,
+            split_active: None,
+            wrapped_lines: Vec::new(),
             about_file: false,
             tree_shown: true,
+            tree_opened_narrow: false,
             queue_shown: false,
             hscroll: 0,
             pane: Pane::Diff,
