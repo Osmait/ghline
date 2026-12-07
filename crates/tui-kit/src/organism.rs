@@ -18,6 +18,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use super::atom::{fill, hline, put, put_right, put_trunc, scrim};
 use super::geom::{centered, centered_over};
+use super::kitty::{self, InlineImage};
 use super::molecule::{Query, agent_status, modal_head, query_line};
 use super::theme;
 
@@ -239,6 +240,9 @@ pub struct AgentRow<'a> {
     /// stays out of the settings file: `line_shared::config::agent_icon` is what
     /// both callers use.
     pub icon: &'a str,
+    /// Optional PNG logo rendered over the Kitty graphics protocol in place of
+    /// `icon` when the terminal supports inline images.
+    pub icon_image: Option<InlineImage>,
     /// What it is doing. Drives both the glyph on the left of the first line
     /// and the word right-aligned on it, which are the same fact twice on
     /// purpose: the glyph is readable at a glance down a column of rows, the
@@ -288,15 +292,24 @@ pub fn agent_row(buf: &mut Buffer, area: Rect, r: &AgentRow<'_>) {
     let (glyph, colour) = agent_status(r.status);
     put(buf, area.x + 2, y, area.right(), glyph, base.fg(colour));
     // Two marks, two meanings: the one to the left is what it is doing and is
-    // coloured by state, this one is who it is and never changes.
-    put(
-        buf,
-        area.x + 4,
-        y,
-        area.right(),
-        r.icon,
-        base.fg(theme::purple()),
-    );
+    // coloured by state, this one is who it is and never changes. When the
+    // terminal supports Kitty graphics and a brand PNG was provided, place it
+    // into the two-column slot (`+4..+6`) and leave the cells blank underneath.
+    if let Some(img) = r.icon_image
+        && kitty::is_active()
+        && area.x + 6 <= area.right()
+    {
+        kitty::place(img, area.x + 4, y, 2, 1);
+    } else {
+        put(
+            buf,
+            area.x + 4,
+            y,
+            area.right(),
+            r.icon,
+            base.fg(theme::purple()),
+        );
+    }
     put_trunc(
         buf,
         area.x + 6,
@@ -741,6 +754,7 @@ mod tests {
             &AgentRow {
                 kind: "claude",
                 icon: "✳",
+                icon_image: None,
                 status: "working",
                 title: "rewriting the reducer",
                 detail: "/home/you/work/tuikit",
@@ -776,6 +790,7 @@ mod tests {
             &AgentRow {
                 kind: "codex",
                 icon: "◆",
+                icon_image: None,
                 status: "idle",
                 title: "",
                 detail: "/src/other",
@@ -804,6 +819,7 @@ mod tests {
             &AgentRow {
                 kind: "claude",
                 icon: "✳",
+                icon_image: None,
                 status: "done",
                 title: "",
                 detail: "/home/you/work/tuikit",

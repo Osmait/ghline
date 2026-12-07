@@ -37,6 +37,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::key::{Button, Key, Motion, Mouse, Press};
+use crate::kitty;
 
 /// The floor on how long the loop may wait.
 ///
@@ -184,6 +185,11 @@ pub struct Terminal_ {
     /// Whether the mouse was captured, so a handover puts back what was
     /// there rather than whatever the default happens to be.
     mouse: bool,
+    /// Inline Kitty graphics presenter for terminals that support it.
+    kitty: kitty::Presenter,
+    /// Set after a full terminal clear or handover so cached images are
+    /// uploaded again on the next frame.
+    reupload_images: bool,
 }
 
 impl Terminal_ {
@@ -225,7 +231,14 @@ impl Terminal_ {
             restore();
             return Err(e);
         }
-        Ok(Self { term, mouse })
+        let use_kitty = kitty::supports_kitty_graphics();
+        kitty::set_active(use_kitty);
+        Ok(Self {
+            term,
+            mouse,
+            kitty: kitty::Presenter::new(use_kitty),
+            reupload_images: false,
+        })
     }
 
     /// Hands the terminal to something else and takes it back afterwards.
@@ -235,6 +248,7 @@ impl Terminal_ {
     /// taking back is unconditional, so an editor that dies badly still
     /// leaves a terminal that works.
     fn handover<T>(&mut self, run: impl FnOnce() -> T) -> io::Result<T> {
+        let _ = self.kitty.clear_all(&mut io::stdout());
         restore();
         let out = run();
         enable_raw_mode()?;
@@ -245,6 +259,9 @@ impl Terminal_ {
         self.term.hide_cursor()?;
         // whatever it was scribbled over every cell we thought we had drawn
         self.term.clear()?;
+        let use_kitty = kitty::supports_kitty_graphics();
+        kitty::set_active(use_kitty);
+        self.reupload_images = true;
         Ok(out)
     }
 }
@@ -263,6 +280,7 @@ impl Drop for Terminal_ {
 /// alternate screen goes, because leaving it on would keep the terminal
 /// sending escape sequences at a shell that has no idea what they are.
 pub fn restore() {
+    kitty::clear_on_restore(&mut io::stdout());
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
@@ -312,7 +330,10 @@ pub fn run(term: &mut Terminal_, program: &mut impl Program) -> io::Result<()> {
     loop {
         if dirty {
             program.ensure();
+            kitty::begin_frame();
             term.term.draw(|f| program.draw(f))?;
+            term.kitty.flush(&mut io::stdout(), term.reupload_images)?;
+            term.reupload_images = false;
             dirty = false;
         }
 
@@ -339,6 +360,7 @@ pub fn run(term: &mut Terminal_, program: &mut impl Program) -> io::Result<()> {
                         dirty = true;
                     }
                     Event::Resize(_, _) => {
+                        term.reupload_images = true;
                         dirty = true;
                     }
                     _ => {}
@@ -357,7 +379,9 @@ pub fn run(term: &mut Terminal_, program: &mut impl Program) -> io::Result<()> {
         // got out of step with it stay that way. Clearing forgets what it
         // thought was on screen, so the next frame paints every cell.
         if program.wants_redraw() {
+            term.kitty.clear_all(&mut io::stdout())?;
             term.term.clear()?;
+            term.reupload_images = true;
             dirty = true;
         }
 

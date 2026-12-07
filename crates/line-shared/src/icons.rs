@@ -210,6 +210,30 @@ fn nerd(path: &str) -> &'static str {
     }
 }
 
+/// Brand PNG logo for an agent, rasterized from its official SVG for terminals
+/// that support the Kitty graphics protocol.
+///
+/// Each agent keeps a fixed non-zero Kitty image ID (`101..=111`) so the
+/// presenter uploads the PNG once per session and places it by ID afterwards.
+/// Unknown agent names return `None` and fall back to [`agent_styled`].
+pub fn agent_image(kind: &str) -> Option<tui_kit::InlineImage> {
+    let (id, png): (u32, &'static [u8]) = match kind {
+        "claude" | "claude-code" => (101, include_bytes!("../assets/agents/claude.png")),
+        "codex" | "openai" => (102, include_bytes!("../assets/agents/codex.png")),
+        "opencode" => (103, include_bytes!("../assets/agents/opencode.png")),
+        "pi" => (104, include_bytes!("../assets/agents/pi.png")),
+        "antigravity" | "agy" => (105, include_bytes!("../assets/agents/antigravity.png")),
+        "gemini" | "gemini-cli" => (106, include_bytes!("../assets/agents/gemini.png")),
+        "cursor" | "cursor-agent" => (107, include_bytes!("../assets/agents/cursor.png")),
+        "copilot" | "github-copilot" => (108, include_bytes!("../assets/agents/copilot.png")),
+        "grok" | "grok-build" => (109, include_bytes!("../assets/agents/grok.png")),
+        "amp" => (110, include_bytes!("../assets/agents/amp.png")),
+        "goose" => (111, include_bytes!("../assets/agents/goose.png")),
+        _ => return None,
+    };
+    Some(tui_kit::InlineImage { id, png })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +340,36 @@ mod tests {
             }
         }
         assert_eq!(agent_styled(Style::None, "claude"), "");
+    }
+
+    #[test]
+    fn every_agent_image_is_a_valid_png_with_a_unique_id() {
+        let mut ids = Vec::new();
+        for kind in [
+            "claude",
+            "codex",
+            "opencode",
+            "pi",
+            "antigravity",
+            "gemini",
+            "cursor",
+            "copilot",
+            "grok",
+            "amp",
+            "goose",
+        ] {
+            let Some(img) = agent_image(kind) else {
+                panic!("missing embedded PNG for {kind}");
+            };
+            assert!(img.id > 0, "{kind} must have a non-zero Kitty image id");
+            assert!(!ids.contains(&img.id), "duplicate id {} for {kind}", img.id);
+            ids.push(img.id);
+            assert!(
+                img.png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{kind} asset is not a PNG"
+            );
+        }
+        assert!(agent_image("unknown").is_none());
     }
 
     #[test]

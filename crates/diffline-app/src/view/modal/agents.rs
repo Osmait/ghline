@@ -84,6 +84,7 @@ pub(crate) fn agents(buf: &mut Buffer, area: Rect, app: &mut App) {
             &AgentRow {
                 kind: &a.kind,
                 icon: &crate::shared::config::agent_icon(&a.kind),
+                icon_image: crate::shared::config::agent_icon_image(&a.kind),
                 status: a.status.label(),
                 title: "",
                 detail: refusal.as_deref().unwrap_or(&a.cwd),
@@ -136,14 +137,21 @@ pub(crate) fn agents(buf: &mut Buffer, area: Rect, app: &mut App) {
             put(buf, m.x + 1, y, m.right(), "▌", s.fg(theme::yellow()));
         }
         put(buf, m.x + 3, y, m.right(), "+", s.fg(theme::green()));
-        put(
-            buf,
-            m.x + 5,
-            y,
-            m.right(),
-            &crate::shared::config::agent_icon(kind),
-            s.fg(theme::purple()),
-        );
+        if let Some(img) = crate::shared::config::agent_icon_image(kind)
+            && crate::tui::kitty::is_active()
+            && m.x + 7 <= m.right()
+        {
+            crate::tui::kitty::place(img, m.x + 5, y, 2, 1);
+        } else {
+            put(
+                buf,
+                m.x + 5,
+                y,
+                m.right(),
+                &crate::shared::config::agent_icon(kind),
+                s.fg(theme::purple()),
+            );
+        }
         put_trunc(buf, m.x + 7, y, m.right() - 2, kind, s.fg(theme::bright()));
         y += 1;
     }

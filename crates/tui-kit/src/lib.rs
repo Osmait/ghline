@@ -45,6 +45,7 @@
 //! | [`diff`] | pairing old and new lines for a split view |
 //! | [`hit`] | what a click landed on |
 //! | [`key`] | terminal-independent keys, mouse events and replay notation |
+//! | [`kitty`] | inline PNG images over the Kitty graphics protocol, with fallback |
 //! | [`theme`] | the palette |
 //! | [`run`] | the terminal and its event loop |
 //! | [`probe`] | reading a drawn frame back, for tests |
@@ -65,6 +66,7 @@
 pub mod diff;
 pub mod hit;
 pub mod key;
+pub mod kitty;
 pub mod probe;
 pub mod run;
 pub mod svg;
@@ -80,6 +82,7 @@ pub use atom::{
     truncate_pad, vline, wrap,
 };
 pub use geom::{centered, centered_over, pct, scroll_into_view};
+pub use kitty::InlineImage;
 pub use molecule::{
     Empty, Query, agent_status, empty, frame, matched, modal_head, query_line, rule,
 };
