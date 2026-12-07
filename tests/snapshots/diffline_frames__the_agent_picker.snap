@@ -1,5 +1,6 @@
 ---
 source: tests/diffline_frames.rs
+assertion_line: 53
 expression: "frame(\" a\")"
 ---
  DIFFLINE  ⎇ working tree   working tree   branch…main                                                                         +19  −4  │  2 files  │  1 queued 
@@ -21,12 +22,12 @@ expression: "frame(\" a\")"
                                 │         ├──────────────────────────────────────────────────────────────────────────┤                                          
                                 │         │▌ ○ ✳ claude                                                        idle  │                                          
                                 │         │▌     /src/tuikit                                                         │                                          
-                                │         │  ◐ ◆ codex                                                      working  │                                          
+                                │         │  ◐ ⌬ codex                                                      working  │                                          
                                 │         │      working — interrupting would lose its context                       │                                          
                                 │         ├── start a new one here ──────────────────────────────────────────────────┤                                          
                                 │         │  + ✳ claude                                                              │                                          
-                                │         │  + ◆ codex                                                               │                                          
-                                │         │  + ◇ opencode                                                            │                                          
+                                │         │  + ⌬ codex                                                               │                                          
+                                │         │  +  opencode                                                            │                                          
                                 │         │  + π pi                                                                  │                                          
                                 │         │                                                                          │                                          
                                 │         │                                                                          │                                          

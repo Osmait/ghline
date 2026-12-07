@@ -36,26 +36,41 @@ impl Style {
     }
 }
 
-/// The mark an agent is known by, for the ones that have one.
-///
-/// Only two of these are real. `π` is what pi puts in its own terminal title,
-/// and `✳` is what Claude Code prints for itself — both are the agent's own
-/// choice, not ours. Codex and opencode have no glyph of their own, so they
-/// get a neutral one rather than an invented brand: a made-up icon is
-/// decoration pretending to be information.
-///
-/// Deliberately plain BMP symbols rather than Nerd Font glyphs. A Nerd Font
-/// icon lives in the private use area, where `unicode-width` has to guess it
-/// is one column wide while the non-Mono font variants draw it across two —
-/// which is how a column chart quietly goes crooked. Anyone whose font can do
-/// better can say so in the config.
+/// The plain BMP mark an agent is known by, safe on terminals without a Nerd
+/// Font.
 pub fn agent(kind: &str) -> &'static str {
     match kind {
-        "claude" => "✳",
+        "claude" | "claude-code" => "✳",
+        "antigravity" | "agy" | "gemini" | "gemini-cli" => "✦",
         "pi" => "π",
-        "codex" => "◆",
+        "codex" | "openai" => "◆",
         "opencode" => "◇",
         _ => "▪",
+    }
+}
+
+/// The glyph for an agent, respecting the configured icon [`Style`].
+///
+/// In [`Style::Nerd`], agents with a Nerd Font or recognised brand glyph get
+/// it (GitHub Copilot's Octicon, Gemini/Antigravity's four-point star,
+/// Claude Code's sparkle, pi's `π`, OpenAI/Codex's `⌬`, etc.); [`Style::Plain`]
+/// stays in BMP symbols and [`Style::None`] returns `""`.
+pub fn agent_styled(style: Style, kind: &str) -> &'static str {
+    match style {
+        Style::None => "",
+        Style::Plain => agent(kind),
+        Style::Nerd => match kind {
+            "claude" | "claude-code" => "✳",
+            "antigravity" | "agy" | "gemini" | "gemini-cli" => "✦",
+            "pi" => "π",
+            "copilot" | "github-copilot" => "\u{f4b8}", // nf-oct-copilot
+            "codex" | "openai" => "⌬",
+            "opencode" => "\u{f121}",                // nf-fa-code
+            "cursor" | "cursor-agent" => "\u{f245}", // nf-fa-mouse_pointer
+            "amp" => "\u{f0e7}",                     // nf-fa-bolt
+            "aider" | "goose" => "\u{f06a9}",        // nf-md-robot_outline
+            _ => "▪",
+        },
     }
 }
 
@@ -275,6 +290,32 @@ mod tests {
     #[test]
     fn an_unknown_file_still_gets_a_mark() {
         assert!(!file(Style::Nerd, "whatever.qqq").is_empty());
+    }
+
+    #[test]
+    fn every_styled_agent_icon_fits_one_column() {
+        for style in [Style::Nerd, Style::Plain] {
+            for kind in [
+                "claude",
+                "antigravity",
+                "agy",
+                "gemini",
+                "pi",
+                "copilot",
+                "codex",
+                "opencode",
+                "cursor",
+                "amp",
+                "aider",
+                "goose",
+                "unknown",
+            ] {
+                let g = agent_styled(style, kind);
+                assert_eq!(g.chars().count(), 1, "{style:?} {kind} drew {g:?}");
+                assert_eq!(g.width(), 1, "{style:?} {kind} was not 1 column wide");
+            }
+        }
+        assert_eq!(agent_styled(Style::None, "claude"), "");
     }
 
     #[test]

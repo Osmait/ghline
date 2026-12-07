@@ -192,7 +192,7 @@ pub fn agent_icon(kind: &str) -> String {
     store()
         .get(ICONS)
         .and_then(|spec| lookup_icon(&spec, kind))
-        .unwrap_or_else(|| crate::icons::agent(kind).to_string())
+        .unwrap_or_else(|| crate::icons::agent_styled(file_icons(), kind).to_string())
 }
 
 /// Reads `claude=✳, codex=⌬` and finds one entry.
