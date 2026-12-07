@@ -50,6 +50,7 @@ pub mod model;
 
 pub mod source {
     pub mod git;
+    pub mod image;
     pub mod service;
     pub mod vcs;
     pub mod watch;
@@ -71,5 +72,5 @@ pub mod view;
 // The layers are how it is filed, not how it is spoken about: `diffline_app::app`
 // reads better at a call site than `diffline_app::state::app`, and the layer is
 // still there in the path on disk for anyone who wants to know.
-pub use source::{git, service, vcs, watch};
+pub use source::{git, image, service, vcs, watch};
 pub use state::{app, hit, input, keys};

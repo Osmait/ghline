@@ -639,6 +639,7 @@ impl App {
         self.rows_state.clear();
         self.rows.clear();
         self.spans.clear();
+        self.images.clear();
         self.words.clear();
         self.forget_corpus();
         self.blame_state.clear();
@@ -660,6 +661,7 @@ impl App {
         self.forget_corpus();
         self.rows.clear();
         self.spans.clear();
+        self.images.clear();
         self.words.clear();
         self.rows_state.clear();
         self.flash(if self.ignore_ws {
@@ -682,6 +684,7 @@ impl App {
         // them all just as `toggle_whitespace` does.
         self.rows.clear();
         self.spans.clear();
+        self.images.clear();
         self.words.clear();
         self.rows_state.clear();
         let path = self.path().to_string();

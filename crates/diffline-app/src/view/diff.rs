@@ -125,6 +125,12 @@ pub(super) fn diff(buf: &mut Buffer, area: Rect, app: &mut App) {
             }
             return;
         }
+        if state.brief().is_none()
+            && let Some(img) = app.diff_image().cloned()
+        {
+            draw_image_diff(buf, body, app.modal.is_none(), &img);
+            return;
+        }
         let (msg, color) = match state.brief() {
             Some(e) => (e.to_string(), theme::red()),
             None if app.files.is_empty() => ("nothing to review".into(), theme::dimmer()),
@@ -847,6 +853,180 @@ fn kind_color(kind: crate::shared::syntax::Kind) -> ratatui::style::Color {
     }
 }
 
+/// Draws a before/after image preview when the open file is a binary image.
+///
+/// Only stages Kitty graphics placements when `allow_kitty` is true (i.e. no
+/// modal is open on top of the diff pane), so an image never bleeds through an
+/// active dialog.
+fn draw_image_diff(buf: &mut Buffer, body: Rect, allow_kitty: bool, img: &crate::image::ImageDiff) {
+    if body.width < 4 || body.height < 2 {
+        return;
+    }
+    let show_kitty = allow_kitty && crate::tui::kitty::is_active();
+    match (&img.before, &img.after) {
+        (None, Some(after)) => {
+            draw_image_panel(buf, body, "+ added", theme::green(), after, show_kitty);
+        }
+        (Some(before), None) => {
+            draw_image_panel(buf, body, "− deleted", theme::red(), before, show_kitty);
+        }
+        (Some(before), Some(after)) => {
+            if body.width >= 44 {
+                let half = body.width / 2;
+                let left = Rect {
+                    x: body.x,
+                    y: body.y,
+                    width: half.saturating_sub(1),
+                    height: body.height,
+                };
+                let right = Rect {
+                    x: body.x + half,
+                    y: body.y,
+                    width: body.width.saturating_sub(half),
+                    height: body.height,
+                };
+                draw_image_panel(buf, left, "− before", theme::red(), before, show_kitty);
+                vline(
+                    buf,
+                    body.x + half.saturating_sub(1),
+                    body.y,
+                    body.height,
+                    theme::border_soft(),
+                );
+                draw_image_panel(buf, right, "+ after", theme::green(), after, show_kitty);
+            } else {
+                let half = body.height / 2;
+                let top = Rect {
+                    x: body.x,
+                    y: body.y,
+                    width: body.width,
+                    height: half,
+                };
+                let bottom = Rect {
+                    x: body.x,
+                    y: body.y + half,
+                    width: body.width,
+                    height: body.height.saturating_sub(half),
+                };
+                draw_image_panel(buf, top, "− before", theme::red(), before, show_kitty);
+                draw_image_panel(buf, bottom, "+ after", theme::green(), after, show_kitty);
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+fn draw_image_panel(
+    buf: &mut Buffer,
+    area: Rect,
+    label: &str,
+    label_color: ratatui::style::Color,
+    side: &crate::image::ImageSide,
+    show_kitty: bool,
+) {
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    let bg = Style::default().bg(theme::bg());
+    let x = area.x + 2;
+    let y = area.y + 1;
+    let right = area.right().saturating_sub(1);
+
+    let after_label = put(
+        buf,
+        x,
+        y,
+        right,
+        label,
+        bg.fg(label_color).add_modifier(Modifier::BOLD),
+    );
+    let meta = image_meta(side);
+    put_trunc(
+        buf,
+        after_label + 2,
+        y,
+        right,
+        &meta,
+        bg.fg(theme::dimmer()),
+    );
+
+    let img_y = y + 2;
+    let avail_cols = area.width.saturating_sub(4);
+    let avail_rows = area.bottom().saturating_sub(img_y + 1);
+    if avail_cols == 0 || avail_rows == 0 {
+        return;
+    }
+
+    if show_kitty && let Some(png) = &side.png {
+        let (w, h) = match (side.width, side.height) {
+            (Some(w), Some(h)) => (w, h),
+            _ => (64, 64),
+        };
+        let (cols, rows) = fit_image_cells(w, h, avail_cols, avail_rows);
+        crate::tui::kitty::place_dynamic(
+            side.kitty_id,
+            std::sync::Arc::clone(png),
+            x,
+            img_y,
+            cols,
+            rows,
+        );
+    } else if !crate::tui::kitty::is_active() {
+        put_trunc(
+            buf,
+            x,
+            img_y,
+            right,
+            "inline preview requires a Kitty-graphics terminal",
+            bg.fg(theme::dimmer()),
+        );
+    } else if side.png.is_none() {
+        put_trunc(
+            buf,
+            x,
+            img_y,
+            right,
+            "install rsvg-convert or magick to preview this format",
+            bg.fg(theme::dimmer()),
+        );
+    }
+}
+
+fn image_meta(side: &crate::image::ImageSide) -> String {
+    let size = crate::image::format_bytes(side.bytes);
+    match (side.width, side.height) {
+        (Some(w), Some(h)) => format!("{} · {w}×{h} · {size}", side.format),
+        _ => format!("{} · {size}", side.format),
+    }
+}
+
+/// Computes a `(cols, rows)` cell box for an image of `w × h` pixels inside
+/// `(max_cols, max_rows)`, assuming roughly 1:2 cell aspect ratio so icons stay
+/// crisp without stretching and large images fit the available pane.
+fn fit_image_cells(w: u32, h: u32, max_cols: u16, max_rows: u16) -> (u16, u16) {
+    if max_cols == 0 || max_rows == 0 {
+        return (0, 0);
+    }
+    let w = w.max(1);
+    let h = h.max(1);
+    let mc = u32::from(max_cols);
+    let mr = u32::from(max_rows);
+
+    let mut cols = w.div_ceil(4).max(6);
+    let mut rows = (cols * h).div_ceil(2 * w).max(3);
+
+    if cols > mc {
+        cols = mc;
+        rows = (cols * h).div_ceil(2 * w).max(1);
+    }
+    if rows > mr {
+        rows = mr;
+        cols = (rows * 2 * w).div_ceil(h).max(1);
+    }
+
+    (cols.min(mc).max(1) as u16, rows.min(mr).max(1) as u16)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1118,5 +1298,51 @@ mod tests {
             a.wrapped_lines.len() >= 2,
             "the wrapped line map should track each drawn slice"
         );
+    }
+
+    #[test]
+    fn fit_image_cells_keeps_icons_compact_and_clamps_large_images() {
+        // 32x32 icon stays crisp at 8x4 cells rather than filling the pane
+        assert_eq!(fit_image_cells(32, 32, 60, 20), (8, 4));
+        // Wide 1200x600 banner fits within 60x20 preserving 2:1 pixel aspect
+        assert_eq!(fit_image_cells(1200, 600, 60, 20), (60, 15));
+        // Tall 600x1200 image is bounded by max_rows
+        assert_eq!(fit_image_cells(600, 1200, 60, 20), (20, 20));
+        assert_eq!(fit_image_cells(32, 32, 0, 10), (0, 0));
+    }
+
+    #[test]
+    fn an_added_image_shows_its_metadata_in_the_diff_pane() {
+        let mut a = app();
+        a.files = vec![crate::model::ChangedFile {
+            path: "assets/claude.png".into(),
+            status: crate::model::Status::Added,
+            add: 0,
+            del: 0,
+        }];
+        a.file_idx = 0;
+        a.rows.insert("assets/claude.png".into(), Vec::new());
+        a.rows_state
+            .insert("assets/claude.png".into(), crate::shared::load::Load::Ready);
+        a.images.insert(
+            "assets/claude.png".into(),
+            crate::image::ImageDiff {
+                before: None,
+                after: Some(crate::image::ImageSide {
+                    format: "PNG",
+                    bytes: 1462,
+                    width: Some(32),
+                    height: Some(32),
+                    png: None,
+                    kitty_id: 0,
+                }),
+            },
+        );
+
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut a)).unwrap();
+        let screen = probe::screen(&term);
+        assert!(screen.contains("+ added"), "{screen}");
+        assert!(screen.contains("PNG · 32×32 · 1.4 KB"), "{screen}");
     }
 }

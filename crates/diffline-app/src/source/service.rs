@@ -86,6 +86,8 @@ pub enum Response {
         opts: DiffOpts,
         /// The rows, and the colour spans that go with them.
         result: Res<HighlightedRows>,
+        /// Before/after image preview when `rows` is empty for an image file.
+        image: Option<crate::image::ImageDiff>,
     },
     Refresh {
         scope: Scope,
@@ -93,6 +95,7 @@ pub enum Response {
         opts: DiffOpts,
         files: Res<Vec<ChangedFile>>,
         diff: Option<Res<HighlightedRows>>,
+        image: Option<crate::image::ImageDiff>,
     },
     Corpus {
         scope: Scope,
@@ -210,11 +213,17 @@ fn handle(req: Request) -> Response {
                     let spans = highlight_rows(&path, &rows);
                     (rows, spans)
                 });
+            let image = result
+                .as_ref()
+                .ok()
+                .filter(|(rows, _)| rows.is_empty())
+                .and_then(|_| crate::image::load(&repo, &scope, &path));
             Response::Diff {
                 scope,
                 path,
                 opts,
                 result,
+                image,
             }
         }
 
@@ -242,12 +251,18 @@ fn handle(req: Request) -> Response {
                         (rows, spans)
                     })
             });
+            let image = diff
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .filter(|(rows, _)| rows.is_empty())
+                .and_then(|_| crate::image::load(&repo, &scope, &path));
             Response::Refresh {
                 scope,
                 path,
                 opts,
                 files,
                 diff,
+                image,
             }
         }
 
