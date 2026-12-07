@@ -137,11 +137,12 @@ pub(crate) fn agents(buf: &mut Buffer, area: Rect, app: &mut App) {
             put(buf, m.x + 1, y, m.right(), "▌", s.fg(theme::yellow()));
         }
         put(buf, m.x + 3, y, m.right(), "+", s.fg(theme::green()));
-        if let Some(img) = crate::shared::config::agent_icon_image(kind)
+        let kind_x = if let Some(img) = crate::shared::config::agent_icon_image(kind)
             && crate::tui::kitty::is_active()
-            && m.x + 7 <= m.right()
+            && m.x + 8 <= m.right()
         {
             crate::tui::kitty::place(img, m.x + 5, y, 2, 1);
+            m.x + 8
         } else {
             put(
                 buf,
@@ -151,8 +152,9 @@ pub(crate) fn agents(buf: &mut Buffer, area: Rect, app: &mut App) {
                 &crate::shared::config::agent_icon(kind),
                 s.fg(theme::purple()),
             );
-        }
-        put_trunc(buf, m.x + 7, y, m.right() - 2, kind, s.fg(theme::bright()));
+            m.x + 7
+        };
+        put_trunc(buf, kind_x, y, m.right() - 2, kind, s.fg(theme::bright()));
         y += 1;
     }
 }

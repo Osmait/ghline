@@ -294,12 +294,14 @@ pub fn agent_row(buf: &mut Buffer, area: Rect, r: &AgentRow<'_>) {
     // Two marks, two meanings: the one to the left is what it is doing and is
     // coloured by state, this one is who it is and never changes. When the
     // terminal supports Kitty graphics and a brand PNG was provided, place it
-    // into the two-column slot (`+4..+6`) and leave the cells blank underneath.
-    if let Some(img) = r.icon_image
+    // into the two-column slot (`+4..+6`) and shift the text column right by
+    // one so a full space remains between the badge and the agent's name.
+    let has_image = if let Some(img) = r.icon_image
         && kitty::is_active()
-        && area.x + 6 <= area.right()
+        && area.x + 7 <= area.right()
     {
         kitty::place(img, area.x + 4, y, 2, 1);
+        true
     } else {
         put(
             buf,
@@ -309,10 +311,12 @@ pub fn agent_row(buf: &mut Buffer, area: Rect, r: &AgentRow<'_>) {
             r.icon,
             base.fg(theme::purple()),
         );
-    }
+        false
+    };
+    let shift = u16::from(has_image);
     put_trunc(
         buf,
-        area.x + 6,
+        area.x + 6 + shift,
         y,
         area.right().saturating_sub(12),
         r.kind,
@@ -328,7 +332,7 @@ pub fn agent_row(buf: &mut Buffer, area: Rect, r: &AgentRow<'_>) {
     if !r.title.is_empty() {
         put_trunc(
             buf,
-            area.x + 19,
+            area.x + 19 + shift,
             y,
             state_x.saturating_sub(2),
             r.title,
@@ -357,7 +361,7 @@ pub fn agent_row(buf: &mut Buffer, area: Rect, r: &AgentRow<'_>) {
         };
         put_trunc(
             buf,
-            area.x + 6,
+            area.x + 6 + shift,
             y + 1,
             end,
             r.detail,
