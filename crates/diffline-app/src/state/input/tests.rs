@@ -592,6 +592,7 @@ fn n_finds_a_match_in_a_file_that_was_never_opened() {
         path: "src/b.rs".into(),
         opts: a.opts(),
         result: Ok((rows, Vec::new())),
+        image: None,
     });
     assert_eq!(a.cursor, 1);
     assert_eq!(a.row_pending, None);

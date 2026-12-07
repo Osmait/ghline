@@ -122,6 +122,8 @@ pub struct App {
     /// Rows keyed by path, so stepping between files does not re-fetch.
     pub rows: HashMap<String, Vec<Row>>,
     pub spans: HashMap<String, Vec<Vec<crate::shared::syntax::Span>>>,
+    /// Before/after image previews for binary image files, keyed by path.
+    pub images: HashMap<String, crate::image::ImageDiff>,
     /// Every file's rows, for a search that has to read the files nobody has
     /// opened, and the scope and options they were asked under. Kept apart
     /// from `rows`: those are the files on show, coloured; these are only
@@ -269,6 +271,7 @@ impl App {
             tree_seen: 0,
             rows: HashMap::new(),
             spans: HashMap::new(),
+            images: HashMap::new(),
             words: HashMap::new(),
             corpus: HashMap::new(),
             corpus_state: Load::Idle,
@@ -516,6 +519,11 @@ impl App {
         self.blame.get(self.path())
     }
 
+    /// Before/after image preview for the open file, when it is a binary image.
+    pub fn diff_image(&self) -> Option<&crate::image::ImageDiff> {
+        self.images.get(self.path())
+    }
+
     // --- talking to the worker ---
 
     /// Hands a request to the worker. `false` means it never got there.
@@ -731,6 +739,7 @@ impl App {
                 path,
                 opts,
                 result,
+                image,
             } => {
                 // A scope that has since changed has an answer nobody wants.
                 if scope != self.scope {
@@ -751,6 +760,14 @@ impl App {
                             .insert(path.clone(), crate::model::changed_words(&rows));
                         self.rows.insert(path.clone(), rows);
                         self.spans.insert(path.clone(), spans);
+                        match image {
+                            Some(img) => {
+                                self.images.insert(path.clone(), img);
+                            }
+                            None => {
+                                self.images.remove(&path);
+                            }
+                        }
                         self.rows_state.insert(path, Load::Ready);
                     }
                     Err(e) => {
@@ -766,6 +783,7 @@ impl App {
                 opts,
                 files,
                 diff,
+                image,
             } => {
                 self.refreshing = false;
 
@@ -799,6 +817,7 @@ impl App {
                             let current = self.path().to_string();
                             self.rows.retain(|cached, _| cached == &current);
                             self.spans.retain(|cached, _| cached == &current);
+                            self.images.retain(|cached, _| cached == &current);
                             self.words.retain(|cached, _| cached == &current);
                             self.rows_state.retain(|cached, _| cached == &current);
                             self.blame.retain(|cached, _| cached == &current);
@@ -813,7 +832,8 @@ impl App {
                     {
                         match result {
                             Ok((rows, spans)) => {
-                                let changed = self.rows.get(&path) != Some(&rows);
+                                let image_changed = self.images.get(&path) != image.as_ref();
+                                let changed = self.rows.get(&path) != Some(&rows) || image_changed;
                                 if changed {
                                     self.forget_corpus();
                                     self.cursor = first_code(&rows, self.cursor);
@@ -824,6 +844,14 @@ impl App {
                                         .insert(path.clone(), crate::model::changed_words(&rows));
                                     self.rows.insert(path.clone(), rows);
                                     self.spans.insert(path.clone(), spans);
+                                    match image {
+                                        Some(img) => {
+                                            self.images.insert(path.clone(), img);
+                                        }
+                                        None => {
+                                            self.images.remove(&path);
+                                        }
+                                    }
                                     self.rows_state.insert(path.clone(), Load::Ready);
                                     self.blame.remove(&path);
                                     self.blame_state.remove(&path);
@@ -1180,6 +1208,7 @@ mod tests {
                 ignore_ws: false,
             },
             result: Ok((Vec::new(), Vec::new())),
+            image: None,
         });
         assert_eq!(
             a.rows_state.get("src/a.rs"),
@@ -1201,6 +1230,7 @@ mod tests {
                 ignore_ws: false,
             },
             result: Ok((Vec::new(), Vec::new())),
+            image: None,
         });
         assert_eq!(a.rows_state.get("src/a.rs"), Some(&Load::Idle));
     }
@@ -1248,6 +1278,7 @@ mod tests {
                     },
                 ]),
                 diff: Some(Ok((refreshed.clone(), vec![Vec::new()]))),
+                image: None,
             },
             _ => Response::Sent(Ok(())),
         })));
@@ -1283,6 +1314,7 @@ mod tests {
                     opts,
                     files: Ok(Vec::new()),
                     diff: Some(Ok((Vec::new(), Vec::new()))),
+                    image: None,
                 }
             }
             _ => Response::Sent(Ok(())),
@@ -1465,6 +1497,7 @@ mod tests {
             path: "src/a.rs".into(),
             opts: a.opts(),
             result: Ok((Vec::new(), Vec::new())),
+            image: None,
         });
         assert_eq!(
             a.diff_rows().len(),

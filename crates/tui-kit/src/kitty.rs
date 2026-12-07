@@ -26,6 +26,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::sync::Arc;
 
 /// Maximum base64 payload bytes per Kitty graphics chunk (protocol limit).
 const CHUNK_SIZE: usize = 4096;
@@ -45,10 +46,27 @@ pub struct InlineImage {
     pub png: &'static [u8],
 }
 
+/// Raw PNG bytes, either embedded statically or loaded on a worker thread.
+#[derive(Clone, Debug)]
+enum ImageBytes {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+}
+
+impl ImageBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Static(b) => b,
+            Self::Shared(b) => b,
+        }
+    }
+}
+
 /// One staged image placement collected during a frame's `draw`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Placement {
-    image: InlineImage,
+    id: u32,
+    png: ImageBytes,
     col: u16,
     row: u16,
     cols: u16,
@@ -65,10 +83,10 @@ struct PlacementKey {
     rows: u16,
 }
 
-impl From<Placement> for PlacementKey {
-    fn from(p: Placement) -> Self {
+impl From<&Placement> for PlacementKey {
+    fn from(p: &Placement) -> Self {
         Self {
-            id: p.image.id,
+            id: p.id,
             col: p.col,
             row: p.row,
             cols: p.cols,
@@ -135,7 +153,7 @@ pub fn is_active() -> bool {
     ACTIVE.get()
 }
 
-/// Stages an inline image to be drawn at `(col, row)` spanning `(cols, rows)`.
+/// Stages a static inline image at `(col, row)` spanning `(cols, rows)`.
 ///
 /// No-op when Kitty graphics are not active or when the rectangle is empty.
 pub fn place(image: InlineImage, col: u16, row: u16, cols: u16, rows: u16) {
@@ -144,13 +162,47 @@ pub fn place(image: InlineImage, col: u16, row: u16, cols: u16, rows: u16) {
     }
     STAGED.with(|s| {
         s.borrow_mut().push(Placement {
-            image,
+            id: image.id,
+            png: ImageBytes::Static(image.png),
             col,
             row,
             cols,
             rows,
         });
     });
+}
+
+/// Stages a runtime-loaded PNG image at `(col, row)` spanning `(cols, rows)`.
+///
+/// Use [`dynamic_id`] to derive a stable, content-addressed `id` outside the
+/// static icon range (`1..1000`). No-op when Kitty graphics are not active or
+/// when the rectangle is empty.
+pub fn place_dynamic(id: u32, png: Arc<[u8]>, col: u16, row: u16, cols: u16, rows: u16) {
+    if !is_active() || id == 0 || png.is_empty() || cols == 0 || rows == 0 {
+        return;
+    }
+    STAGED.with(|s| {
+        s.borrow_mut().push(Placement {
+            id,
+            png: ImageBytes::Shared(png),
+            col,
+            row,
+            cols,
+            rows,
+        });
+    });
+}
+
+/// Derives a stable, content-addressed Kitty image ID in `1000..=u32::MAX` so
+/// runtime-loaded images never collide with static icon IDs and invalidate
+/// automatically when their bytes change.
+pub fn dynamic_id(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    1000 + (hash % (u32::MAX - 1000))
 }
 
 /// Marks the Kitty overlay active or inactive for the current thread.
@@ -225,7 +277,7 @@ impl Presenter {
             self.prev.clear();
         }
 
-        let keys: Vec<PlacementKey> = staged.iter().copied().map(PlacementKey::from).collect();
+        let keys: Vec<PlacementKey> = staged.iter().map(PlacementKey::from).collect();
 
         if keys.is_empty() {
             if !self.prev.is_empty() {
@@ -245,9 +297,9 @@ impl Presenter {
         }
 
         for (idx, p) in staged.iter().enumerate() {
-            if !self.uploaded.contains(&p.image.id) {
-                write_upload(out, p.image)?;
-                self.uploaded.push(p.image.id);
+            if !self.uploaded.contains(&p.id) {
+                write_upload(out, p.id, p.png.as_slice())?;
+                self.uploaded.push(p.id);
             }
             let pid = idx.saturating_add(1);
             // Move cursor (1-based) and place the cached image without moving
@@ -257,7 +309,7 @@ impl Presenter {
                 "\x1b[{};{}H\x1b_Ga=p,i={},p={pid},c={},r={},C=1,q=2;\x1b\\",
                 u32::from(p.row) + 1,
                 u32::from(p.col) + 1,
-                p.image.id,
+                p.id,
                 p.cols,
                 p.rows,
             )?;
@@ -285,8 +337,8 @@ impl Presenter {
 
 /// Transmits a PNG image to the terminal (`a=t,f=100`) in <= 4096-byte base64
 /// chunks.
-fn write_upload(out: &mut impl io::Write, image: InlineImage) -> io::Result<()> {
-    let encoded = base64_encode(image.png);
+fn write_upload(out: &mut impl io::Write, id: u32, png: &[u8]) -> io::Result<()> {
+    let encoded = base64_encode(png);
     let bytes = encoded.as_bytes();
     let total = bytes.len();
     let mut offset = 0;
@@ -297,7 +349,7 @@ fn write_upload(out: &mut impl io::Write, image: InlineImage) -> io::Result<()> 
         let more = u8::from(end < total);
         let chunk = &bytes[offset..end];
         if first {
-            write!(out, "\x1b_Ga=t,f=100,i={},m={more},q=2;", image.id)?;
+            write!(out, "\x1b_Ga=t,f=100,i={id},m={more},q=2;")?;
             first = false;
         } else {
             write!(out, "\x1b_Gm={more},q=2;")?;
@@ -407,12 +459,9 @@ mod tests {
 
     #[test]
     fn presenter_uploads_once_skips_identical_frames_and_clears_when_empty() {
-        let img = InlineImage {
-            id: 101,
-            png: b"\x89PNG\r\n\x1a\n",
-        };
         let p = Placement {
-            image: img,
+            id: 101,
+            png: ImageBytes::Static(b"\x89PNG\r\n\x1a\n"),
             col: 4,
             row: 2,
             cols: 2,
@@ -422,14 +471,18 @@ mod tests {
 
         // First frame uploads and places the image.
         let mut out = Vec::new();
-        presenter.flush_placements(&mut out, &[p], false).unwrap();
+        presenter
+            .flush_placements(&mut out, std::slice::from_ref(&p), false)
+            .unwrap();
         let first = String::from_utf8(out).unwrap();
         assert!(first.contains("a=t,f=100,i=101,m=0,q=2;"));
         assert!(first.contains("\x1b[3;5H\x1b_Ga=p,i=101,p=1,c=2,r=1,C=1,q=2;\x1b\\"));
 
         // Identical second frame emits nothing.
         let mut out = Vec::new();
-        presenter.flush_placements(&mut out, &[p], false).unwrap();
+        presenter
+            .flush_placements(&mut out, std::slice::from_ref(&p), false)
+            .unwrap();
         assert!(out.is_empty());
 
         // Moving the placement deletes old placements and re-places without re-uploading.
@@ -451,11 +504,21 @@ mod tests {
 
     #[test]
     fn large_payloads_are_split_into_4096_byte_chunks() {
-        let big: &'static [u8] = Box::leak(vec![0xAB; 4000].into_boxed_slice());
+        let big = vec![0xAB; 4000];
         let mut out = Vec::new();
-        write_upload(&mut out, InlineImage { id: 7, png: big }).unwrap();
+        write_upload(&mut out, 7, &big).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.starts_with("\x1b_Ga=t,f=100,i=7,m=1,q=2;"));
         assert!(s.contains("\x1b_Gm=0,q=2;"));
+    }
+
+    #[test]
+    fn dynamic_ids_stay_outside_static_icon_range_and_track_content() {
+        let a = dynamic_id(b"image-a");
+        let b = dynamic_id(b"image-b");
+        assert!(a >= 1000);
+        assert!(b >= 1000);
+        assert_ne!(a, b);
+        assert_eq!(a, dynamic_id(b"image-a"));
     }
 }
