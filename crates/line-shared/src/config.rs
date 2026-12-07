@@ -192,7 +192,23 @@ pub fn agent_icon(kind: &str) -> String {
     store()
         .get(ICONS)
         .and_then(|spec| lookup_icon(&spec, kind))
-        .unwrap_or_else(|| crate::icons::agent(kind).to_string())
+        .unwrap_or_else(|| crate::icons::agent_styled(file_icons(), kind).to_string())
+}
+
+/// The embedded PNG brand logo for an agent, when icons are enabled and the
+/// user did not override `kind` with a custom character in `agent-icons`.
+pub fn agent_icon_image(kind: &str) -> Option<tui_kit::InlineImage> {
+    if file_icons() == crate::icons::Style::None {
+        return None;
+    }
+    if store()
+        .get(ICONS)
+        .and_then(|spec| lookup_icon(&spec, kind))
+        .is_some()
+    {
+        return None;
+    }
+    crate::icons::agent_image(kind)
 }
 
 /// Reads `claude=✳, codex=⌬` and finds one entry.

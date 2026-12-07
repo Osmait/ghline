@@ -36,26 +36,41 @@ impl Style {
     }
 }
 
-/// The mark an agent is known by, for the ones that have one.
-///
-/// Only two of these are real. `π` is what pi puts in its own terminal title,
-/// and `✳` is what Claude Code prints for itself — both are the agent's own
-/// choice, not ours. Codex and opencode have no glyph of their own, so they
-/// get a neutral one rather than an invented brand: a made-up icon is
-/// decoration pretending to be information.
-///
-/// Deliberately plain BMP symbols rather than Nerd Font glyphs. A Nerd Font
-/// icon lives in the private use area, where `unicode-width` has to guess it
-/// is one column wide while the non-Mono font variants draw it across two —
-/// which is how a column chart quietly goes crooked. Anyone whose font can do
-/// better can say so in the config.
+/// The plain BMP mark an agent is known by, safe on terminals without a Nerd
+/// Font.
 pub fn agent(kind: &str) -> &'static str {
     match kind {
-        "claude" => "✳",
+        "claude" | "claude-code" => "✳",
+        "antigravity" | "agy" | "gemini" | "gemini-cli" => "✦",
         "pi" => "π",
-        "codex" => "◆",
+        "codex" | "openai" => "◆",
         "opencode" => "◇",
         _ => "▪",
+    }
+}
+
+/// The glyph for an agent, respecting the configured icon [`Style`].
+///
+/// In [`Style::Nerd`], agents with a Nerd Font or recognised brand glyph get
+/// it (GitHub Copilot's Octicon, Gemini/Antigravity's four-point star,
+/// Claude Code's sparkle, pi's `π`, OpenAI/Codex's `⌬`, etc.); [`Style::Plain`]
+/// stays in BMP symbols and [`Style::None`] returns `""`.
+pub fn agent_styled(style: Style, kind: &str) -> &'static str {
+    match style {
+        Style::None => "",
+        Style::Plain => agent(kind),
+        Style::Nerd => match kind {
+            "claude" | "claude-code" => "✳",
+            "antigravity" | "agy" | "gemini" | "gemini-cli" => "✦",
+            "pi" => "π",
+            "copilot" | "github-copilot" => "\u{f4b8}", // nf-oct-copilot
+            "codex" | "openai" => "⌬",
+            "opencode" => "\u{f121}",                // nf-fa-code
+            "cursor" | "cursor-agent" => "\u{f245}", // nf-fa-mouse_pointer
+            "amp" => "\u{f0e7}",                     // nf-fa-bolt
+            "aider" | "goose" => "\u{f06a9}",        // nf-md-robot_outline
+            _ => "▪",
+        },
     }
 }
 
@@ -195,6 +210,30 @@ fn nerd(path: &str) -> &'static str {
     }
 }
 
+/// Brand PNG logo for an agent, rasterized from its official SVG for terminals
+/// that support the Kitty graphics protocol.
+///
+/// Each agent keeps a fixed non-zero Kitty image ID (`101..=111`) so the
+/// presenter uploads the PNG once per session and places it by ID afterwards.
+/// Unknown agent names return `None` and fall back to [`agent_styled`].
+pub fn agent_image(kind: &str) -> Option<tui_kit::InlineImage> {
+    let (id, png): (u32, &'static [u8]) = match kind {
+        "claude" | "claude-code" => (101, include_bytes!("../assets/agents/claude.png")),
+        "codex" | "openai" => (102, include_bytes!("../assets/agents/codex.png")),
+        "opencode" => (103, include_bytes!("../assets/agents/opencode.png")),
+        "pi" => (104, include_bytes!("../assets/agents/pi.png")),
+        "antigravity" | "agy" => (105, include_bytes!("../assets/agents/antigravity.png")),
+        "gemini" | "gemini-cli" => (106, include_bytes!("../assets/agents/gemini.png")),
+        "cursor" | "cursor-agent" => (107, include_bytes!("../assets/agents/cursor.png")),
+        "copilot" | "github-copilot" => (108, include_bytes!("../assets/agents/copilot.png")),
+        "grok" | "grok-build" => (109, include_bytes!("../assets/agents/grok.png")),
+        "amp" => (110, include_bytes!("../assets/agents/amp.png")),
+        "goose" => (111, include_bytes!("../assets/agents/goose.png")),
+        _ => return None,
+    };
+    Some(tui_kit::InlineImage { id, png })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +314,62 @@ mod tests {
     #[test]
     fn an_unknown_file_still_gets_a_mark() {
         assert!(!file(Style::Nerd, "whatever.qqq").is_empty());
+    }
+
+    #[test]
+    fn every_styled_agent_icon_fits_one_column() {
+        for style in [Style::Nerd, Style::Plain] {
+            for kind in [
+                "claude",
+                "antigravity",
+                "agy",
+                "gemini",
+                "pi",
+                "copilot",
+                "codex",
+                "opencode",
+                "cursor",
+                "amp",
+                "aider",
+                "goose",
+                "unknown",
+            ] {
+                let g = agent_styled(style, kind);
+                assert_eq!(g.chars().count(), 1, "{style:?} {kind} drew {g:?}");
+                assert_eq!(g.width(), 1, "{style:?} {kind} was not 1 column wide");
+            }
+        }
+        assert_eq!(agent_styled(Style::None, "claude"), "");
+    }
+
+    #[test]
+    fn every_agent_image_is_a_valid_png_with_a_unique_id() {
+        let mut ids = Vec::new();
+        for kind in [
+            "claude",
+            "codex",
+            "opencode",
+            "pi",
+            "antigravity",
+            "gemini",
+            "cursor",
+            "copilot",
+            "grok",
+            "amp",
+            "goose",
+        ] {
+            let Some(img) = agent_image(kind) else {
+                panic!("missing embedded PNG for {kind}");
+            };
+            assert!(img.id > 0, "{kind} must have a non-zero Kitty image id");
+            assert!(!ids.contains(&img.id), "duplicate id {} for {kind}", img.id);
+            ids.push(img.id);
+            assert!(
+                img.png.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{kind} asset is not a PNG"
+            );
+        }
+        assert!(agent_image("unknown").is_none());
     }
 
     #[test]

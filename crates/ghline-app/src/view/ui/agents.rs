@@ -120,6 +120,7 @@ pub(crate) fn draw(buf: &mut Buffer, area: Rect, app: &mut App) {
             &AgentRow {
                 kind: &a.kind,
                 icon: &crate::shared::config::agent_icon(&a.kind),
+                icon_image: crate::shared::config::agent_icon_image(&a.kind),
                 status: a.status.label(),
                 title: &title,
                 detail: &a.cwd,
